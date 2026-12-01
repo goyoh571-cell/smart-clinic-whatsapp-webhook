@@ -1514,10 +1514,57 @@
     }
 
     // ========================================================================
+    // 4B. AUTHENTICATED CLINIC DASHBOARD SESSION HELPERS
+    // ========================================================================
+    const CLINIC_DASHBOARD_SESSION_KEY = 'goyoh_clinic_dashboard_session';
+
+    function getActiveClinicDashboardSession() {
+      try {
+        const raw = localStorage.getItem(CLINIC_DASHBOARD_SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.slug && !LEGACY_MOCK_SLUGS.includes(parsed.slug)) {
+          return parsed;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    function saveClinicDashboardSession(slug, doctor = null) {
+      if (!slug || LEGACY_MOCK_SLUGS.includes(slug)) return;
+      try {
+        const sessionObj = {
+          slug,
+          clinicId: doctor?.clinicId || null,
+          clinicName: doctor?.clinicName || null,
+          doctorName: doctor?.doctorName || null,
+          updatedAt: Date.now()
+        };
+        localStorage.setItem(CLINIC_DASHBOARD_SESSION_KEY, JSON.stringify(sessionObj));
+        localStorage.setItem('smart_clinic_authed', 'true');
+        localStorage.setItem('smart_clinic_active_clinic_slug', slug);
+        if (doctor) {
+          localStorage.setItem(`smart_clinic_doctor_${slug}`, JSON.stringify(doctor));
+          localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doctor));
+        }
+      } catch (e) {}
+    }
+
+    function clearClinicDashboardSession() {
+      try {
+        localStorage.removeItem(CLINIC_DASHBOARD_SESSION_KEY);
+        localStorage.removeItem('smart_clinic_authed');
+        localStorage.removeItem('smart_clinic_current_doctor');
+        localStorage.removeItem('smart_clinic_active_clinic_slug');
+      } catch (e) {}
+    }
+
+    // ========================================================================
     // 5. MAIN MULTI-TENANT CONTROLLER & ROUTER
     // ========================================================================
     function App() {
       const [serverUrl] = useState(() => (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'));
+      const [showQRModal, setShowQRModal] = useState(false);
       // 1. Independent Clinic & Super Admin URL Route Resolver (Strict Hostname-Enforced)
       const parseLocationRoute = useCallback(() => {
         const path = window.location.pathname || '';
@@ -1666,14 +1713,30 @@
           return { mode: 'doctor', slug };
         }
         if (path === '/dashboard' || hash === '#/dashboard') {
-          let savedSlug = null;
-          try { savedSlug = localStorage.getItem('smart_clinic_active_clinic_slug'); } catch(e){}
+          const activeSession = getActiveClinicDashboardSession();
+          let savedSlug = activeSession?.slug || null;
+          if (!savedSlug) {
+            try { savedSlug = localStorage.getItem('smart_clinic_active_clinic_slug'); } catch(e){}
+          }
           if (savedSlug && !LEGACY_MOCK_SLUGS.includes(savedSlug)) {
             return { mode: 'doctor', slug: savedSlug };
           }
           return { mode: 'clinic_login', slug: null };
         }
         if (path === '/' || hash === '#' || hash === '') {
+          const activeSession = getActiveClinicDashboardSession();
+          if (activeSession?.slug) {
+            try {
+              if (window.history && window.history.replaceState) {
+                window.history.replaceState(
+                  { view: 'clinic_dashboard', clinicSlug: activeSession.slug },
+                  '',
+                  `/clinic/${activeSession.slug}/dashboard`
+                );
+              }
+            } catch (e) {}
+            return { mode: 'doctor', slug: activeSession.slug };
+          }
           return { mode: 'clinic_login', slug: null };
         }
         return { mode: 'clinic_login', slug: null };
@@ -1681,8 +1744,106 @@
 
       const [currentRoute, setCurrentRoute] = useState(parseLocationRoute);
 
+      const navigateTo = useCallback((newPath, options = {}) => {
+        const { replace = false, state = null } = options || {};
+        const activeSession = getActiveClinicDashboardSession();
+        const isPublicQrRoute =
+          typeof newPath === 'string' &&
+          (newPath.startsWith('/checkin/') ||
+            newPath.startsWith('/q/') ||
+            newPath.startsWith('/queue/'));
+
+        const activeDashSlug =
+          activeSession?.slug ||
+          (currentRoute?.mode === 'doctor' ? currentRoute?.slug : null);
+
+        let nextState = state ? { ...state } : {};
+        if (isPublicQrRoute && currentRoute?.mode === 'doctor' && activeDashSlug) {
+          nextState = {
+            view: 'mobile_checkin',
+            checkinFromDashboard: true,
+            clinicSlug: activeDashSlug,
+            dashboardPath: `/clinic/${activeDashSlug}/dashboard`,
+            ...nextState
+          };
+        }
+
+        try {
+          if (window.history) {
+            if (replace && window.history.replaceState) {
+              window.history.replaceState(nextState, '', newPath);
+            } else if (window.history.pushState) {
+              window.history.pushState(nextState, '', newPath);
+            }
+          }
+        } catch (e) {}
+        setShowQRModal(false);
+        setCurrentRoute(parseLocationRoute());
+      }, [currentRoute?.mode, currentRoute?.slug]);
+
+      const handleOpenQRModal = useCallback(() => {
+        const dashSlug =
+          currentRoute?.slug || getActiveClinicDashboardSession()?.slug || 'clinic';
+        try {
+          if (window.history && window.history.pushState && !window.history.state?.qrModal) {
+            window.history.pushState(
+              {
+                ...(window.history.state || {}),
+                view: 'qr_modal',
+                qrModal: true,
+                clinicSlug: dashSlug
+              },
+              '',
+              window.location.pathname + window.location.search + window.location.hash
+            );
+          }
+        } catch (e) {}
+        setShowQRModal(true);
+      }, [currentRoute?.slug]);
+
+      const handleCloseQRModal = useCallback(() => {
+        setShowQRModal(false);
+        try {
+          if (window.history && window.history.state?.qrModal) {
+            window.history.back();
+          }
+        } catch (e) {}
+      }, []);
+
       useEffect(() => {
-        const onPopState = () => setCurrentRoute(parseLocationRoute());
+        const onPopState = (event) => {
+          const histState = event?.state || {};
+          if (!histState.qrModal) {
+            setShowQRModal(false);
+          }
+
+          const nextRoute = parseLocationRoute();
+          const activeSession = getActiveClinicDashboardSession();
+
+          // Prevent mobile Back button from dropping an authenticated clinic user onto Login
+          if (
+            activeSession?.slug &&
+            (nextRoute.mode === 'clinic_login' || nextRoute.mode === 'dedicated_clinic_login')
+          ) {
+            const dashPath = `/clinic/${activeSession.slug}/dashboard`;
+            try {
+              if (window.history && window.history.replaceState) {
+                window.history.replaceState(
+                  { view: 'clinic_dashboard', clinicSlug: activeSession.slug },
+                  '',
+                  dashPath
+                );
+              }
+            } catch (e) {}
+            setShowQRModal(false);
+            setIsClinicAuthed(true);
+            setCurrentRoute({ mode: 'doctor', slug: activeSession.slug });
+            return;
+          }
+
+          setCurrentRoute(nextRoute);
+        };
+
         window.addEventListener('popstate', onPopState);
         window.addEventListener('hashchange', onPopState);
         return () => {
@@ -1691,12 +1852,77 @@
         };
       }, [parseLocationRoute]);
 
-      const navigateTo = (newPath) => {
-        if (window.history && window.history.pushState) {
-          window.history.pushState({}, '', newPath);
-        }
-        setCurrentRoute(parseLocationRoute());
-      };
+      // Seed authenticated Clinic Dashboard history entry when viewing /checkin/... directly on mobile
+      useEffect(() => {
+        const isCheckinOrQueueView =
+          currentRoute.mode === 'mobile_checkin' ||
+          currentRoute.mode === 'mobile_queue' ||
+          currentRoute.mode === 'public_patient';
+
+        if (!isCheckinOrQueueView) return;
+
+        const activeSession = getActiveClinicDashboardSession();
+        if (!activeSession?.slug) return;
+
+        const dashPath = `/clinic/${activeSession.slug}/dashboard`;
+        const currentFullUrl =
+          window.location.pathname + window.location.search + window.location.hash;
+
+        const seedDashboardBackHistory = () => {
+          try {
+            if (
+              window.history &&
+              window.history.replaceState &&
+              window.history.pushState &&
+              !window.history.state?.checkinFromDashboard &&
+              !window.history.state?.seededDashboard
+            ) {
+              window.history.replaceState(
+                { view: 'clinic_dashboard', seededDashboard: true, clinicSlug: activeSession.slug },
+                '',
+                dashPath
+              );
+              window.history.pushState(
+                {
+                  view: currentRoute.mode,
+                  checkinFromDashboard: true,
+                  clinicSlug: activeSession.slug,
+                  dashboardPath: dashPath
+                },
+                '',
+                currentFullUrl
+              );
+            }
+          } catch (e) {}
+        };
+
+        seedDashboardBackHistory();
+
+        // Also ensure first user interaction anchors the pushed history entry for mobile Chrome gesture rules
+        const onFirstInteraction = () => {
+          if (!window.history.state?.checkinFromDashboard) {
+            seedDashboardBackHistory();
+          } else {
+            try {
+              window.history.replaceState(
+                { ...window.history.state, userActivated: true },
+                '',
+                currentFullUrl
+              );
+            } catch (e) {}
+          }
+          window.removeEventListener('touchstart', onFirstInteraction, true);
+          window.removeEventListener('pointerdown', onFirstInteraction, true);
+        };
+
+        window.addEventListener('touchstart', onFirstInteraction, { capture: true, passive: true });
+        window.addEventListener('pointerdown', onFirstInteraction, { capture: true, passive: true });
+
+        return () => {
+          window.removeEventListener('touchstart', onFirstInteraction, true);
+          window.removeEventListener('pointerdown', onFirstInteraction, true);
+        };
+      }, [currentRoute.mode, currentRoute.slug]);
 
       // Clinics list (Clean dynamic multi-tenant state)
       const [clinicsList, setClinicsList] = useState(() => {
@@ -1857,24 +2083,24 @@
         return resolveClinicAndDoctor(initialSlug, INITIAL_CLINICS, DEMO_DOCTORS).doctor;
       });
 
-      // Synchronize activeDoctor whenever activeDoctorClinic changes
+      // Synchronize activeDoctor whenever activeDoctorClinic changes (dashboard route only)
       useEffect(() => {
+        if (currentRoute.mode !== 'doctor') return;
         if (activeDoctorClinic) {
-          if (!activeDoctor || (activeDoctor.clinicId !== activeDoctorClinic.clinicId && activeDoctor.clinicSlug !== activeDoctorClinic.slug)) {
-            const { doctor } = resolveClinicAndDoctor(activeDoctorClinic.slug, clinicsList, doctorsList);
-            if (doctor) {
-              setActiveDoctor(doctor);
-              setIsClinicAuthed(true);
-              try {
-                localStorage.setItem('smart_clinic_authed', 'true');
-                localStorage.setItem('smart_clinic_active_clinic_slug', activeDoctorClinic.slug);
-                localStorage.setItem(`smart_clinic_doctor_${activeDoctorClinic.slug}`, JSON.stringify(doctor));
-                localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doctor));
-              } catch(e) {}
+          const { doctor } = resolveClinicAndDoctor(activeDoctorClinic.slug, clinicsList, doctorsList);
+          const targetDoctor =
+            (!activeDoctor || (activeDoctor.clinicId !== activeDoctorClinic.clinicId && activeDoctor.clinicSlug !== activeDoctorClinic.slug))
+              ? doctor
+              : activeDoctor;
+          if (targetDoctor) {
+            if (targetDoctor !== activeDoctor) {
+              setActiveDoctor(targetDoctor);
             }
+            setIsClinicAuthed(true);
+            saveClinicDashboardSession(activeDoctorClinic.slug, targetDoctor);
           }
         }
-      }, [activeDoctorClinic, clinicsList, doctorsList, activeDoctor]);
+      }, [currentRoute.mode, activeDoctorClinic, clinicsList, doctorsList, activeDoctor]);
 
       // Strict Clinic Isolation: doctors belonging ONLY to activeDoctorClinic
       const clinicDoctors = useMemo(() => {
@@ -1930,13 +2156,29 @@
       }, [isSuperAdminAuthed]);
 
       // Clinic Doctor Authentication State
-      const [isClinicAuthed, setIsClinicAuthed] = useState(true);
+      const [isClinicAuthed, setIsClinicAuthed] = useState(() => {
+        try {
+          if (getActiveClinicDashboardSession()) return true;
+          if (parseLocationRoute().mode === 'doctor') return true;
+          return localStorage.getItem('smart_clinic_authed') === 'true';
+        } catch (e) {
+          return true;
+        }
+      });
 
       useEffect(() => {
+        if (!isClinicAuthed || currentRoute.mode !== 'doctor') return;
         try {
           localStorage.setItem('smart_clinic_authed', 'true');
         } catch (e) {}
-      }, [isClinicAuthed]);
+      }, [isClinicAuthed, currentRoute.mode]);
+
+      const handleClinicLogout = useCallback(() => {
+        setIsClinicAuthed(false);
+        setShowQRModal(false);
+        clearClinicDashboardSession();
+        navigateTo('/login', { replace: true });
+      }, [navigateTo]);
 
       const publicPatientDoctor = useMemo(() => {
         const isMobileRoute = currentRoute.mode === 'mobile_checkin' || currentRoute.mode === 'mobile_queue' || currentRoute.mode === 'public_patient';
@@ -2271,10 +2513,9 @@
         // 4. Purge local storage & sessions
         try {
           const currentActiveSlug = localStorage.getItem('smart_clinic_active_clinic_slug');
-          if (currentActiveSlug === cSlug || currentActiveSlug === cId) {
-            localStorage.removeItem('smart_clinic_active_clinic_slug');
-            localStorage.removeItem('smart_clinic_authed');
-            localStorage.removeItem('smart_clinic_current_doctor');
+          const activeSession = getActiveClinicDashboardSession();
+          if (currentActiveSlug === cSlug || currentActiveSlug === cId || activeSession?.slug === cSlug) {
+            clearClinicDashboardSession();
             setIsClinicAuthed(false);
           }
           localStorage.removeItem(`smart_clinic_doctor_${cSlug}`);
@@ -2330,12 +2571,7 @@
         };
         setActiveDoctor(doc);
         setIsClinicAuthed(true);
-        try {
-          localStorage.setItem('smart_clinic_authed', 'true');
-          localStorage.setItem('smart_clinic_active_clinic_slug', clinic.slug);
-          localStorage.setItem(`smart_clinic_doctor_${clinic.slug}`, JSON.stringify(doc));
-          localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doc));
-        } catch(e) {}
+        saveClinicDashboardSession(clinic.slug, doc);
         navigateTo(`/clinic/${clinic.slug}/dashboard`);
       };
 
@@ -2668,7 +2904,6 @@
 
       const [patientTokenId, setPatientTokenId] = useState(null);
       const [audioReady, setAudioReady] = useState(false);
-      const [showQRModal, setShowQRModal] = useState(false);
       const [showProfileModal, setShowProfileModal] = useState(false);
       const [lastCompletedRx, setLastCompletedRx] = useState(null); // For Rx success modal
       const [viewingRxModalToken, setViewingRxModalToken] = useState(null); // For re-viewing past Rx
@@ -3404,12 +3639,8 @@
               setIsSuperAdminAuthed(false);
               try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
               const targetSlug = (clinic && clinic.slug) || (doc && doc.clinicSlug) || currentRoute.slug;
-              try {
-                localStorage.setItem('smart_clinic_authed', 'true');
-                localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doc));
-                localStorage.setItem('smart_clinic_active_clinic_slug', targetSlug);
-              } catch(e) {}
-              navigateTo(`/clinic/${targetSlug}/dashboard`);
+              saveClinicDashboardSession(targetSlug, doc);
+              navigateTo(`/clinic/${targetSlug}/dashboard`, { replace: true });
             }}
             onNavigateTo={navigateTo}
           />
@@ -3430,17 +3661,13 @@
               setIsSuperAdminAuthed(false);
               try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
               const targetSlug = clinicSlug || (clinic && clinic.slug) || (doc && doc.clinicSlug) || 'dashboard';
-              try {
-                localStorage.setItem('smart_clinic_authed', 'true');
-                localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doc));
-                localStorage.setItem('smart_clinic_active_clinic_slug', targetSlug);
-              } catch(e) {}
-              navigateTo(`/clinic/${targetSlug}/dashboard`);
+              saveClinicDashboardSession(targetSlug, doc);
+              navigateTo(`/clinic/${targetSlug}/dashboard`, { replace: true });
             }}
             onSuperAdminSuccess={() => {
               setIsSuperAdminAuthed(true);
               try { localStorage.setItem('goyoh_super_admin_authed', 'true'); } catch(e){}
-              navigateTo('/super-admin');
+              navigateTo('/super-admin', { replace: true });
             }}
             onNavigateTo={navigateTo}
           />
@@ -3452,13 +3679,27 @@
       // (/checkin/:slug and /queue/:slug?token=XX)
       // ======================================================================
       if (currentRoute.mode === 'mobile_checkin' || currentRoute.mode === 'mobile_queue' || currentRoute.mode === 'public_patient') {
+        const activeClinicSession = getActiveClinicDashboardSession();
+        const clinicDashboardPath = activeClinicSession?.slug ? `/clinic/${activeClinicSession.slug}/dashboard` : null;
+        const handleBackToClinicDashboard = () => {
+          if (!clinicDashboardPath) return;
+          if (typeof window !== 'undefined' && window.history && window.history.state?.checkinFromDashboard) {
+            window.history.back();
+          } else {
+            navigateTo(clinicDashboardPath, { replace: true });
+          }
+        };
+
         if (isPublicPatientClinicSuspended) {
           return (
             <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-4">
               <header className="border-b border-slate-800 bg-slate-900/90 p-3 px-4 flex items-center justify-between">
                 <span className="text-sm font-bold text-rose-400">⛔ {publicPatientDoctor.clinicName}</span>
-                <button onClick={() => navigateTo('/login')} className="text-xs text-slate-400 hover:text-white px-2.5 py-1 bg-slate-800 rounded-lg">
-                  Portal →
+                <button
+                  onClick={() => clinicDashboardPath ? handleBackToClinicDashboard() : navigateTo('/login')}
+                  className="text-xs text-slate-400 hover:text-white px-2.5 py-1 bg-slate-800 rounded-lg"
+                >
+                  {clinicDashboardPath ? '← Dashboard' : 'Portal →'}
                 </button>
               </header>
               <main className="flex-1 flex items-center justify-center p-4">
@@ -3491,6 +3732,8 @@
               onResetToken={() => setPatientTokenId(null)}
               onRegisterAnother={() => navigateTo(`/checkin/${publicPatientDoctor.clinicSlug}`)}
               qrBaseUrl={qrBaseUrl}
+              clinicDashboardPath={clinicDashboardPath}
+              onBackToDashboard={handleBackToClinicDashboard}
             />
           );
         }
@@ -3504,6 +3747,8 @@
             onRegister={handleRegisterPatient}
             onViewExistingQueue={(tok) => navigateTo(`/queue/${publicPatientDoctor.clinicSlug}?token=${String(tok).replace('#', '')}`)}
             qrBaseUrl={qrBaseUrl}
+            clinicDashboardPath={clinicDashboardPath}
+            onBackToDashboard={handleBackToClinicDashboard}
           />
         );
       }
@@ -3587,13 +3832,8 @@
             onLoginSuccess={(doc, clinic) => {
               setActiveDoctor(doc);
               setIsClinicAuthed(true);
-              try {
-                localStorage.setItem('smart_clinic_authed', 'true');
-                localStorage.setItem('smart_clinic_active_clinic_slug', clinic.slug);
-                localStorage.setItem(`smart_clinic_doctor_${clinic.slug}`, JSON.stringify(doc));
-                localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doc));
-              } catch(e) {}
-              navigateTo(`/clinic/${clinic.slug}/dashboard`);
+              saveClinicDashboardSession(clinic.slug, doc);
+              navigateTo(`/clinic/${clinic.slug}/dashboard`, { replace: true });
             }}
             onNavigateTo={navigateTo}
           />
@@ -3658,11 +3898,7 @@
                 </div>
               </div>
               <button
-                onClick={() => {
-                  setIsClinicAuthed(false);
-                  try { localStorage.removeItem('smart_clinic_authed'); } catch(e){}
-                  navigateTo('/login');
-                }}
+                onClick={handleClinicLogout}
                 className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 cursor-pointer"
               >
                 🔐 Login Portal
@@ -3720,11 +3956,7 @@
                   </button>
 
                   <button
-                    onClick={() => {
-                      setIsClinicAuthed(false);
-                      try { localStorage.removeItem('smart_clinic_authed'); } catch(e){}
-                      navigateTo('/login');
-                    }}
+                    onClick={handleClinicLogout}
                     className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white font-bold text-xs rounded-xl border border-slate-700 cursor-pointer"
                   >
                     Back to Login
@@ -3748,11 +3980,7 @@
                 </div>
               </div>
               <button
-                onClick={() => {
-                  setIsClinicAuthed(false);
-                  try { localStorage.removeItem('smart_clinic_authed'); } catch(e){}
-                  navigateTo('/login');
-                }}
+                onClick={handleClinicLogout}
                 className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 cursor-pointer"
               >
                 🔐 Login Portal
@@ -3771,11 +3999,7 @@
                 </p>
                 <div className="pt-2">
                   <button
-                    onClick={() => {
-                      setIsClinicAuthed(false);
-                      try { localStorage.removeItem('smart_clinic_authed'); } catch(e){}
-                      navigateTo('/login');
-                    }}
+                    onClick={handleClinicLogout}
                     className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl border border-slate-700 cursor-pointer"
                   >
                     Return to Login
@@ -3871,15 +4095,7 @@
                 {/* 4. Logout */}
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsClinicAuthed(false);
-                    try {
-                      localStorage.removeItem('smart_clinic_authed');
-                      localStorage.removeItem('smart_clinic_current_doctor');
-                      localStorage.removeItem('smart_clinic_active_clinic_slug');
-                    } catch(e){}
-                    navigateTo('/login');
-                  }}
+                  onClick={handleClinicLogout}
                   className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-xl font-bold transition cursor-pointer whitespace-nowrap"
                   title="Log out of clinic dashboard"
                 >
@@ -3889,7 +4105,7 @@
                 {/* 5. Desk QR Code */}
                 <button
                   type="button"
-                  onClick={() => setShowQRModal(true)}
+                  onClick={handleOpenQRModal}
                   className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-teal-400 border border-slate-700 rounded-xl font-bold transition cursor-pointer whitespace-nowrap"
                   title="View & Print unique permanent QR code for this clinic"
                 >
@@ -3964,15 +4180,7 @@
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsClinicAuthed(false);
-                    try {
-                      localStorage.removeItem('smart_clinic_authed');
-                      localStorage.removeItem('smart_clinic_current_doctor');
-                      localStorage.removeItem('smart_clinic_active_clinic_slug');
-                    } catch(e){}
-                    navigateTo('/login');
-                  }}
+                  onClick={handleClinicLogout}
                   className="p-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center"
                   title="Logout"
                   aria-label="Logout"
@@ -4018,9 +4226,19 @@
               onResetQrBaseUrl={handleResetQrBaseUrl}
               onTestRoute={() => {
                 setShowQRModal(false);
-                navigateTo(`/q/${activeDoctor.clinicSlug}`);
+                const targetSlug = activeDoctor?.clinicSlug || 'clinic';
+                const hasQrHistoryState = typeof window !== 'undefined' && window.history && window.history.state?.qrModal;
+                navigateTo(`/checkin/${targetSlug}`, {
+                  replace: Boolean(hasQrHistoryState),
+                  state: {
+                    view: 'mobile_checkin',
+                    checkinFromDashboard: true,
+                    clinicSlug: targetSlug,
+                    dashboardPath: `/clinic/${targetSlug}/dashboard`
+                  }
+                });
               }}
-              onClose={() => setShowQRModal(false)}
+              onClose={handleCloseQRModal}
             />
           )}
 
@@ -4259,7 +4477,7 @@
                 onCompleteConsultation={handleCompleteConsultation}
                 onCompleteAndPrint={handleCompleteConsultation}
                 onViewRxRecord={handleOpenRxPreview}
-                onOpenQR={() => setShowQRModal(true)}
+                onOpenQR={handleOpenQRModal}
                 onSyncQueue={handleSyncQueueFromPolling}
                 onAddDoctor={() => {
                   setDoctorModalTab('add');
@@ -4300,7 +4518,7 @@
                     onCompleteConsultation={handleCompleteConsultation}
                 onCompleteAndPrint={handleCompleteConsultation}
                     onViewRxRecord={handleOpenRxPreview}
-                    onOpenQR={() => setShowQRModal(true)}
+                    onOpenQR={handleOpenQRModal}
                     onSyncQueue={handleSyncQueueFromPolling}
                     onAddDoctor={() => {
                       setDoctorModalTab('add');
@@ -4363,7 +4581,7 @@
 
             <button
               type="button"
-              onClick={() => setShowQRModal(true)}
+              onClick={handleOpenQRModal}
               className="flex-1 min-w-0 py-1.5 px-1 flex flex-col items-center justify-center text-slate-200 hover:text-teal-300 hover:bg-slate-800/60 rounded-xl transition font-semibold"
             >
               <span className="text-lg">📱</span>
@@ -5819,7 +6037,9 @@
       avgConsultationTime,
       onRegister,
       onViewExistingQueue,
-      qrBaseUrl
+      qrBaseUrl,
+      clinicDashboardPath = null,
+      onBackToDashboard = null
     }) {
       const [name, setName] = useState('');
       const [phone, setPhone] = useState('');
@@ -5892,17 +6112,30 @@
 
       return (
         <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between p-4 sm:p-6 font-sans selection:bg-teal-500 selection:text-slate-950">
-          <header className="max-w-md w-full mx-auto flex items-center justify-between pb-3 border-b border-slate-800">
-            <div className="hidden sm:flex items-center space-x-2.5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20">
-                +
-              </div>
-              <div>
-                <h2 className="font-extrabold text-sm tracking-tight text-white">{doctor.clinicName}</h2>
-                <p className="text-[10px] text-teal-400 font-semibold">Self-Service QR OPD Check-In</p>
+          <header className="max-w-md w-full mx-auto flex items-center justify-between pb-3 border-b border-slate-800 gap-2">
+            <div className="flex items-center space-x-2.5 min-w-0">
+              {clinicDashboardPath && onBackToDashboard && (
+                <button
+                  type="button"
+                  onClick={onBackToDashboard}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-teal-400 border border-slate-700 text-xs font-bold flex items-center space-x-1 transition cursor-pointer shrink-0 shadow-sm"
+                  title="Return to Clinic Dashboard"
+                >
+                  <span>←</span>
+                  <span>Dashboard</span>
+                </button>
+              )}
+              <div className="hidden sm:flex items-center space-x-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20 shrink-0">
+                  +
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{doctor.clinicName}</h2>
+                  <p className="text-[10px] text-teal-400 font-semibold">Self-Service QR OPD Check-In</p>
+                </div>
               </div>
             </div>
-            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400">
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400 shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
               <span>LIVE OPD</span>
             </div>
@@ -6063,7 +6296,9 @@
       avgConsultationTime,
       onResetToken,
       onRegisterAnother,
-      qrBaseUrl
+      qrBaseUrl,
+      clinicDashboardPath = null,
+      onBackToDashboard = null
     }) {
       const [liveQueue, setLiveQueue] = useState(queue || []);
       const [lastSyncTime, setLastSyncTime] = useState(new Date());
@@ -6193,17 +6428,30 @@
 
       return (
         <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between p-4 sm:p-6 font-sans selection:bg-teal-500 selection:text-slate-950">
-          <header className="max-w-md w-full mx-auto flex items-center justify-between pb-3 border-b border-slate-800">
-            <div className="hidden sm:flex items-center space-x-2.5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20">
-                +
-              </div>
-              <div>
-                <h2 className="font-extrabold text-sm tracking-tight text-white">{doctor.clinicName}</h2>
-                <p className="text-[10px] text-teal-400 font-semibold">{doctor.doctorName} • {doctor.roomNumber}</p>
+          <header className="max-w-md w-full mx-auto flex items-center justify-between pb-3 border-b border-slate-800 gap-2">
+            <div className="flex items-center space-x-2.5 min-w-0">
+              {clinicDashboardPath && onBackToDashboard && (
+                <button
+                  type="button"
+                  onClick={onBackToDashboard}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-teal-400 border border-slate-700 text-xs font-bold flex items-center space-x-1 transition cursor-pointer shrink-0 shadow-sm"
+                  title="Return to Clinic Dashboard"
+                >
+                  <span>←</span>
+                  <span>Dashboard</span>
+                </button>
+              )}
+              <div className="hidden sm:flex items-center space-x-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20 shrink-0">
+                  +
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{doctor.clinicName}</h2>
+                  <p className="text-[10px] text-teal-400 font-semibold">{doctor.doctorName} • {doctor.roomNumber}</p>
+                </div>
               </div>
             </div>
-            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-teal-500/10 border border-teal-500/30 text-[10px] font-bold text-teal-400">
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-teal-500/10 border border-teal-500/30 text-[10px] font-bold text-teal-400 shrink-0">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
               <span>LIVE SYNC</span>
             </div>
@@ -7542,28 +7790,47 @@
       };
 
       return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && onClose) onClose();
+          }}
+        >
           <div className="bg-slate-900 border-2 border-slate-700 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-center my-6">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="text-left">
-                <div className="flex items-center space-x-2">
-                  <h3 className="font-extrabold text-white text-base">Desk QR Code & Poster</h3>
-                  {isLocalhost ? (
-                    <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold">
-                      Localhost (Change to Wi-Fi IP for Phones)
-                    </span>
-                  ) : (
-                    <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-bold flex items-center space-x-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                      <span>Wi-Fi Mobile Scannable</span>
-                    </span>
-                  )}
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3 gap-2">
+              <div className="flex items-center space-x-2.5 text-left min-w-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-400 border border-slate-700 text-xs font-bold flex items-center space-x-1 transition cursor-pointer shrink-0"
+                  title="Back to Clinic Dashboard"
+                  aria-label="Back to Clinic Dashboard"
+                >
+                  <span>←</span>
+                  <span className="hidden sm:inline">Back</span>
+                </button>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="font-extrabold text-white text-base">Desk QR Code & Poster</h3>
+                    {isLocalhost ? (
+                      <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold">
+                        Localhost (Change to Wi-Fi IP for Phones)
+                      </span>
+                    ) : (
+                      <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-bold flex items-center space-x-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                        <span>Wi-Fi Mobile Scannable</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5 truncate">{doctor.doctorName} • {doctor.clinicName}</p>
                 </div>
-                <p className="text-xs text-slate-400 mt-0.5">{doctor.doctorName} • {doctor.clinicName}</p>
               </div>
               <button
+                type="button"
                 onClick={onClose}
-                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer"
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer shrink-0"
+                aria-label="Close Desk QR Code"
               >
                 ✕
               </button>
@@ -9251,7 +9518,7 @@
                 if (idToken) localStorage.setItem('goyoh_super_admin_token', idToken);
                 localStorage.setItem('goyoh_super_admin_email', authEmail);
                 if (authUid) localStorage.setItem('goyoh_super_admin_uid', authUid);
-                localStorage.removeItem('smart_clinic_authed');
+                clearClinicDashboardSession();
               } catch(e){}
             }
             onLoginSuccess({
