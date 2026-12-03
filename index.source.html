@@ -2392,6 +2392,152 @@
           })
         );
       };
+
+      const handleRestartTrial = async (clinic, options = {}) => {
+        if (!clinic) return null;
+        const { clearTestData = false } = options || {};
+        const now = new Date();
+        const trialStartDate = now.toISOString();
+        const trialEndDate = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
+
+        const cId = clinic.clinicId;
+        const cSlug = clinic.slug;
+        const docKey = String(clinic.docId || cSlug || clinic.id);
+        const seats = Number(clinic.doctorSeats) || 1;
+        const basePlan = String(clinic.subscriptionPlan || '').toLowerCase().includes('trial')
+          ? clinic.subscriptionPlan
+          : `Free Trial (14 Days — ${seats === 1 ? '1 Seat' : seats > 5 ? 'Unlimited Seats' : '2 to 5 Seats'}) (₹0)`;
+        const trialPlanDetails = getTrialPlanDetails(basePlan, seats);
+
+        const patchFields = {
+          isTrial: true,
+          trialStartDate,
+          trialEndDate,
+          trialRestartedAt: trialStartDate,
+          hasActiveSubscription: false,
+          subscriptionStatus: 'TRIAL_ACTIVE',
+          subscriptionPlan: trialPlanDetails.plan,
+          targetPaidTier: clinic.targetPaidTier || trialPlanDetails.targetPaidTier,
+          targetPaidPrice: clinic.targetPaidPrice || trialPlanDetails.targetPaidPrice,
+          status: 'ACTIVE'
+        };
+
+        let updatedClinicObj = { ...clinic, ...patchFields };
+
+        setClinicsList(prev => {
+          const next = prev.map(c => {
+            if (
+              (cId && c.clinicId === cId) ||
+              (cSlug && c.slug === cSlug) ||
+              String(c.id) === String(clinic.id)
+            ) {
+              updatedClinicObj = { ...c, ...patchFields };
+              return updatedClinicObj;
+            }
+            return c;
+          });
+          try {
+            localStorage.setItem('smart_clinic_saas_clinics', JSON.stringify(next));
+          } catch (e) {}
+          return next;
+        });
+
+        if (clearTestData && (cSlug || cId)) {
+          const variants = cSlug ? getSlugVariants(cSlug) : [];
+          setClinicQueues(prev => {
+            const next = { ...prev };
+            if (cSlug) {
+              next[cSlug] = [];
+              const canon = canonicalSlug(cSlug);
+              if (canon) next[canon] = [];
+            }
+            if (cId) next[cId] = [];
+            variants.forEach(v => { next[v] = []; });
+            try {
+              localStorage.setItem('smart_clinic_tenant_queues', JSON.stringify(next));
+            } catch (e) {}
+            return next;
+          });
+
+          setClinicDurations(prev => {
+            const next = { ...prev };
+            if (cSlug) {
+              delete next[cSlug];
+              const canon = canonicalSlug(cSlug);
+              if (canon) delete next[canon];
+            }
+            if (cId) delete next[cId];
+            variants.forEach(v => { delete next[v]; });
+            try {
+              localStorage.setItem('smart_clinic_tenant_durations', JSON.stringify(next));
+            } catch (e) {}
+            return next;
+          });
+
+          try {
+            if (cSlug) {
+              localStorage.removeItem(`goyoh_patient_token_${cSlug}`);
+              localStorage.removeItem(`goyoh_patient_token_num_${cSlug}`);
+              localStorage.removeItem(`goyoh_patient_phone_${cSlug}`);
+              const canon = canonicalSlug(cSlug);
+              if (canon && canon !== cSlug) {
+                localStorage.removeItem(`goyoh_patient_token_${canon}`);
+                localStorage.removeItem(`goyoh_patient_token_num_${canon}`);
+                localStorage.removeItem(`goyoh_patient_phone_${canon}`);
+              }
+            }
+          } catch (e) {}
+        }
+
+        const db = getFirebaseDb();
+        if (db) {
+          const syncFirestoreRestart = async () => {
+            try {
+              await db.collection('clinics').doc(docKey).set(updatedClinicObj, { merge: true });
+              if (cSlug && cSlug !== docKey) {
+                await db.collection('clinics').doc(String(cSlug)).set(updatedClinicObj, { merge: true }).catch(() => {});
+              }
+            } catch (err) {
+              console.warn('[Firestore] Restart Trial update warning:', err);
+            }
+
+            if (clearTestData && (cSlug || cId)) {
+              const variants = cSlug ? getSlugVariants(cSlug) : [];
+              try {
+                const deleteDocument = async (ref) => {
+                  if (typeof window.deleteDoc === 'function') return await window.deleteDoc(ref);
+                  if (ref && typeof ref.delete === 'function') return await ref.delete();
+                };
+                const deleteSnaps = [];
+                if (variants.length > 0) {
+                  const qSnaps = await db.collection('queues').where('clinicSlug', 'in', variants.slice(0, 10)).get().catch(() => null);
+                  if (qSnaps && qSnaps.forEach) {
+                    qSnaps.forEach(d => deleteSnaps.push(deleteDocument(d.ref).catch(() => {})));
+                  }
+                }
+                if (cId) {
+                  const qByIdSnaps = await db.collection('queues').where('clinicId', '==', cId).get().catch(() => null);
+                  if (qByIdSnaps && qByIdSnaps.forEach) {
+                    qByIdSnaps.forEach(d => deleteSnaps.push(deleteDocument(d.ref).catch(() => {})));
+                  }
+                }
+                await Promise.all(deleteSnaps);
+              } catch (qErr) {
+                console.warn('[Firestore] Clear test queue warning:', qErr);
+              }
+            }
+          };
+
+          // Race Firestore write with a short timeout so UI updates immediately even on slow/offline connections
+          await Promise.race([
+            syncFirestoreRestart(),
+            new Promise((resolve) => setTimeout(resolve, 1500))
+          ]);
+        }
+
+        console.log(`[Super Admin] Restarted 14-day trial for ${clinic.name} (${cSlug}). clearTestData=${clearTestData}`);
+        return updatedClinicObj;
+      };
       const handleToggleClinicStatus = (clinicIdentifier, newStatus) => {
         setClinicsList(prev =>
           prev.map(c => {
@@ -3591,6 +3737,7 @@
             onOnboardClinic={handleOnboardClinic}
             onToggleClinicStatus={handleToggleClinicStatus}
             onActivateSubscription={handleActivateSubscription}
+            onRestartTrial={handleRestartTrial}
             onSwitchToClinic={handleSwitchToClinic}
             onDeleteClinic={handleDeleteClinic}
             onNavigateTo={navigateTo}
@@ -8307,6 +8454,7 @@
       onOnboardClinic,
       onToggleClinicStatus,
       onActivateSubscription,
+      onRestartTrial,
       onSwitchToClinic,
       onDeleteClinic,
       onNavigateTo,
@@ -8325,6 +8473,10 @@
       const [showPassword, setShowPassword] = useState(false);
       const [clinicToDelete, setClinicToDelete] = useState(null);
       const [isDeletingClinic, setIsDeletingClinic] = useState(false);
+      const [clinicToRestartTrial, setClinicToRestartTrial] = useState(null);
+      const [clearTestQueueOnRestart, setClearTestQueueOnRestart] = useState(false);
+      const [isRestartingTrial, setIsRestartingTrial] = useState(false);
+      const [trialRestartToast, setTrialRestartToast] = useState('');
 
       const handleConfirmDeleteClinic = async (clinic) => {
         setIsDeletingClinic(true);
@@ -8333,6 +8485,30 @@
         }
         setIsDeletingClinic(false);
         setClinicToDelete(null);
+      };
+
+      const handleOpenRestartTrialModal = (clinic) => {
+        setClinicToRestartTrial(clinic);
+        setClearTestQueueOnRestart(false);
+      };
+
+      const handleConfirmRestartTrial = async () => {
+        if (!clinicToRestartTrial) return;
+        setIsRestartingTrial(true);
+        try {
+          if (onRestartTrial) {
+            await onRestartTrial(clinicToRestartTrial, { clearTestData: clearTestQueueOnRestart });
+          }
+          const restartedName = clinicToRestartTrial.name || clinicToRestartTrial.slug;
+          setTrialRestartToast(
+            `Fresh 14-day trial (14D LEFT) started for ${restartedName}${clearTestQueueOnRestart ? ' & test queue/Rx cleared' : ''}.`
+          );
+          setTimeout(() => setTrialRestartToast(''), 5000);
+          setClinicToRestartTrial(null);
+          setClearTestQueueOnRestart(false);
+        } finally {
+          setIsRestartingTrial(false);
+        }
       };
 
       // Onboarding Form State
@@ -8558,6 +8734,21 @@
 
           {/* Main Dashboard Area */}
           <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+            {trialRestartToast && (
+              <div className="p-3.5 bg-emerald-500/15 border border-emerald-500/40 rounded-2xl text-emerald-300 text-xs font-bold flex items-center justify-between gap-3 shadow-lg animate-fade-in">
+                <div className="flex items-center space-x-2">
+                  <span>✅</span>
+                  <span>{trialRestartToast}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTrialRestartToast('')}
+                  className="text-emerald-400 hover:text-white text-xs font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
             {/* Global Metrics Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-gradient-to-br from-slate-900 to-slate-900/60 p-5 rounded-3xl border border-slate-800 shadow-xl">
@@ -8709,7 +8900,7 @@
                     ) : (
                       filteredClinics.map((clinic) => {
                         const clinicDoctors = doctors.filter((d) => d.clinicSlug === clinic.slug || d.clinicId === clinic.id || d.clinicId === clinic.clinicId);
-                        const clinicQueue = queues[clinic.slug] || [];
+                        const clinicQueue = getQueueForSlug(queues, clinic.slug);
                         const activeQueueCount = clinicQueue.filter(
                           (t) => t.status === 'WAITING' || t.status === 'IN_CONSULTATION'
                         ).length;
@@ -8860,7 +9051,7 @@
                             </td>
 
                             <td className="py-3.5 px-4 text-right">
-                              <div className="flex items-center justify-end space-x-1.5">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => onSwitchToClinic(clinic)}
@@ -8873,6 +9064,16 @@
                                   title={isSuspended ? 'Clinic is suspended' : 'Launch isolated Doctor Portal'}
                                 >
                                   <span>🚀 Launch</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenRestartTrialModal(clinic)}
+                                  className="px-2.5 py-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 hover:text-cyan-200 border border-cyan-500/35 text-xs font-bold rounded-lg transition cursor-pointer flex items-center space-x-1 whitespace-nowrap"
+                                  title={`Restart fresh 14-day free trial for ${clinic.name}`}
+                                >
+                                  <span>🔄</span>
+                                  <span>Restart Trial</span>
                                 </button>
 
                                 {(() => {
@@ -8997,6 +9198,110 @@
               </div>
             </div>
           )}
+
+          {/* Restart Trial Confirmation Modal */}
+          {clinicToRestartTrial && (() => {
+            const sub = checkClinicSubscriptionStatus(clinicToRestartTrial);
+            const existingTokens = getQueueForSlug(queues, clinicToRestartTrial.slug);
+            const activeTokens = existingTokens.filter((p) => p.status === 'WAITING' || p.status === 'IN_CONSULTATION');
+            const remainingLabel = sub.isTrial
+              ? (sub.isExpired ? '0 days remaining (Expired)' : `${sub.daysRemaining} day${sub.daysRemaining === 1 ? '' : 's'} left`)
+              : `${clinicToRestartTrial.subscriptionPlan || 'Paid Plan'} (0 trial days)`;
+            return (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+                <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-5">
+                  <div className="flex items-start justify-between">
+                    <div className="flex items-center space-x-3">
+                      <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-xl">
+                        🔄
+                      </div>
+                      <div>
+                        <h3 className="text-lg font-extrabold text-white">Restart 14-Day Free Trial</h3>
+                        <p className="text-xs text-emerald-300 font-semibold">Reset trial start &amp; end dates to a fresh 14D LEFT window</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isRestartingTrial}
+                      onClick={() => setClinicToRestartTrial(null)}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-400">Clinic Name</span>
+                      <span className="text-sm font-black text-white text-right">{clinicToRestartTrial.name}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-400">ID / Slug</span>
+                      <span className="text-xs font-mono text-sky-400">{clinicToRestartTrial.clinicId || 'N/A'} /clinic/{clinicToRestartTrial.slug}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-400">Current Remaining Trial Days</span>
+                      <span className={`text-xs font-extrabold px-2 py-0.5 rounded-full border ${sub.isExpired || !sub.isTrial ? 'bg-rose-500/15 text-rose-300 border-rose-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`}>
+                        {remainingLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-400">New Trial Window</span>
+                      <span className="text-xs font-black px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        14 Days (14D LEFT)
+                      </span>
+                    </div>
+                  </div>
+
+                  <label className="flex items-start space-x-3 p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/40 cursor-pointer transition">
+                    <input
+                      type="checkbox"
+                      checked={clearTestQueueOnRestart}
+                      disabled={isRestartingTrial}
+                      onChange={(e) => setClearTestQueueOnRestart(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <div className="space-y-1">
+                      <span className="text-xs font-bold text-white block">
+                        Also clear test queue tokens &amp; prescriptions ({existingTokens.length} token{existingTokens.length === 1 ? '' : 's'}{activeTokens.length > 0 ? `, ${activeTokens.length} active` : ''})
+                      </span>
+                      <span className="text-[11px] text-slate-400 block leading-relaxed">
+                        Optional: wipes test tokens and prescription records in the queue so the clinic starts with a clean queue count. Uncheck to keep existing tokens.
+                      </span>
+                    </div>
+                  </label>
+
+                  <div className="bg-emerald-500/5 border border-emerald-500/20 rounded-xl p-3 text-[11px] text-slate-300 space-y-1">
+                    <p className="font-bold text-emerald-300">Preserved automatically:</p>
+                    <p className="text-slate-400">Clinic profile details, doctor accounts &amp; logins, slug (<span className="font-mono text-slate-300">/clinic/{clinicToRestartTrial.slug}</span>), QR check-in link (<span className="font-mono text-slate-300">/q/{clinicToRestartTrial.slug}</span>), and custom Rx templates remain intact.</p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      disabled={isRestartingTrial}
+                      onClick={() => setClinicToRestartTrial(null)}
+                      className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRestartingTrial}
+                      onClick={handleConfirmRestartTrial}
+                      className="py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl text-xs transition cursor-pointer shadow-lg shadow-emerald-600/30 flex items-center justify-center space-x-1.5"
+                    >
+                      {isRestartingTrial ? (
+                        <span>Restarting Trial...</span>
+                      ) : (
+                        <span>🔄 Restart 14-Day Trial</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Onboarding Modal */}
           {showOnboardModal && (
