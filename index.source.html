@@ -221,14 +221,75 @@
       return s.startsWith('#') ? s : `#${s}`;
     }
 
-    // Helper: Consistent Doctor Name Formatter (trims, formats casing, ensures single "Dr. " prefix)
-    function formatDoctorName(rawName) {
+    // Helper: Consistent Doctor Name Formatter (trims, strips repeated leading "Dr."/"Dr", deduplicates clinic name, ensures single "Dr. " prefix)
+    function formatDoctorName(rawName, clinicName = '') {
       if (rawName === null || rawName === undefined) return 'Doctor';
       const trimmed = String(rawName).trim().replace(/\s+/g, ' ');
-      if (!trimmed || /^dr\.?$/i.test(trimmed)) return 'Doctor';
+      if (!trimmed || /^(?:dr\.?\s*)+$/i.test(trimmed)) return 'Doctor';
 
-      // Remove leading "Dr." or "Dr " (case-insensitive) without breaking names like "Drew"
-      const withoutPrefix = trimmed.replace(/^dr(?:\.\s*|\s+)/i, '').trim();
+      // Repeatedly strip leading "Dr." or "Dr " (case-insensitive) without breaking names like "Drew"
+      const stripLeadingDrPrefixes = (val) => {
+        let s = String(val || '').trim();
+        while (/^dr(?:\.(?=\s|$|[a-z0-9])|\s+)/i.test(s)) {
+          s = s.replace(/^dr(?:\.\s*|\s+)/i, '').trim();
+        }
+        return s;
+      };
+
+      // Collapse accidental half-and-half / separator-delimited duplication (e.g. "Medi Life Health - Medi Life Health")
+      const collapseDuplicatePhrase = (val) => {
+        const segments = String(val || '')
+          .split(/\s*[-–—|/,]\s*|\s*\(\s*|\s*\)\s*/)
+          .map((seg) => stripLeadingDrPrefixes(seg).trim())
+          .filter(Boolean);
+        if (segments.length === 2 && segments[0].toLowerCase() === segments[1].toLowerCase()) {
+          return segments[0];
+        }
+        // Check even-length word halves ignoring standalone internal "Dr."/"Dr" tokens
+        const normalizedWords = String(val || '')
+          .split(/\s+/)
+          .filter((w) => w && !/^dr\.?$/i.test(w));
+        if (normalizedWords.length >= 2 && normalizedWords.length % 2 === 0) {
+          const half = normalizedWords.length / 2;
+          const firstHalf = normalizedWords.slice(0, half).join(' ');
+          const secondHalf = normalizedWords.slice(half).join(' ');
+          if (firstHalf.toLowerCase() === secondHalf.toLowerCase()) {
+            return firstHalf;
+          }
+        }
+        return val;
+      };
+
+      let withoutPrefix = stripLeadingDrPrefixes(trimmed);
+      if (!withoutPrefix) return 'Doctor';
+
+      // Strip duplicated/redundant clinic name inside the doctor name field when a distinct name remains
+      const rawClinic = String(clinicName || '').trim().replace(/\s+/g, ' ');
+      if (rawClinic) {
+        const clinicVariants = Array.from(
+          new Set([rawClinic, stripLeadingDrPrefixes(rawClinic)].filter((v) => v && v.length >= 2))
+        ).sort((a, b) => b.length - a.length);
+
+        for (const cv of clinicVariants) {
+          const escaped = cv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const clinicDupRegex = new RegExp(
+            `(?:\\(\\s*${escaped}\\s*\\)|(?:^|[\\s\\-–—|,/]+)${escaped}(?=$|[\\s\\-–—|,/]+))`,
+            'gi'
+          );
+          const candidate = withoutPrefix
+            .replace(clinicDupRegex, ' ')
+            .replace(/^[\s\-–—|,/(]+|[\s\-–—|,/)]+$/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const cleanedCandidate = stripLeadingDrPrefixes(candidate);
+          if (cleanedCandidate) {
+            withoutPrefix = cleanedCandidate;
+            break;
+          }
+        }
+      }
+
+      withoutPrefix = stripLeadingDrPrefixes(collapseDuplicatePhrase(withoutPrefix));
       if (!withoutPrefix) return 'Doctor';
       if (/^(doctor|attending physician)$/i.test(withoutPrefix)) {
         return withoutPrefix.charAt(0).toUpperCase() + withoutPrefix.slice(1);
@@ -442,7 +503,7 @@
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
         doc.setTextColor(15, 23, 42);
-        const formattedDocName = formatDoctorName(doctor?.doctorName);
+        const formattedDocName = formatDoctorName(doctor?.doctorName, doctor?.clinicName);
         const doctorLine = `${formattedDocName}${doctor.qualifications ? '  |  ' + doctor.qualifications : ''}`;
         doc.text(doctorLine, 14, 26);
 
@@ -1282,36 +1343,64 @@
 
       if (routeSlug) {
         const clean = String(routeSlug).toLowerCase().trim();
+        const cleanCanon = canonicalSlug(clean);
+        // Priority 1: Exact canonical database clinic.slug / alias / clinicId match
         matchedClinic = clinicSource.find(c =>
           c.slug?.toLowerCase() === clean ||
+          (cleanCanon && canonicalSlug(c.slug) === cleanCanon) ||
           (c.alias && c.alias.toLowerCase() === clean) ||
-          c.clinicId?.toLowerCase() === clean ||
-          c.slug?.replace(/^dr-/, '').toLowerCase() === clean.replace(/^dr-/, '') ||
-          (c.name && clean.includes(c.name.toLowerCase().replace(/[^a-z0-9]/g, '')))
+          c.clinicId?.toLowerCase() === clean
         );
 
-        // If routeSlug specified but clinic doc not yet present in memory,
-        // dynamically synthesize a complete clinic object from routeSlug so we NEVER fall back to a hardcoded clinic!
+        // Priority 2: Legacy/alias match via doctor record -> map back to parent clinic in DB
         if (!matchedClinic) {
-          const words = clean.split('-').filter(Boolean);
+          const matchedDocByRoute = doctorSource.find(d =>
+            d.clinicSlug?.toLowerCase() === clean ||
+            (cleanCanon && canonicalSlug(d.clinicSlug) === cleanCanon) ||
+            d.clinicId?.toLowerCase() === clean
+          );
+          if (matchedDocByRoute) {
+            matchedClinic = clinicSource.find(c =>
+              (matchedDocByRoute.clinicId && c.clinicId === matchedDocByRoute.clinicId) ||
+              (matchedDocByRoute.clinicSlug && canonicalSlug(c.slug) === canonicalSlug(matchedDocByRoute.clinicSlug))
+            );
+          }
+        }
+
+        // Priority 3: dr- prefix tolerance / slug-contained clinic name fallback
+        if (!matchedClinic) {
+          matchedClinic = clinicSource.find(c => {
+            const strippedClinic = canonicalSlug(c.slug).replace(/^dr-/, '');
+            const strippedRoute = cleanCanon.replace(/^dr-/, '');
+            if (strippedClinic && strippedRoute && strippedClinic === strippedRoute) return true;
+            const compactName = c.name ? c.name.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+            return compactName.length >= 3 && clean.includes(compactName);
+          });
+        }
+
+        // If routeSlug specified but clinic doc not yet present in memory,
+        // dynamically synthesize a fallback object keyed to clean routeSlug (never concatenated clinic+doctor)
+        if (!matchedClinic) {
+          const fallbackSlug = cleanCanon || clean;
+          const words = fallbackSlug.split('-').filter(Boolean);
           const formattedName = words.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
           const displayName = (formattedName.toLowerCase().includes('clinic') || formattedName.toLowerCase().includes('care') || formattedName.toLowerCase().includes('hospital'))
             ? formattedName
             : `${formattedName} Clinic`;
 
-          const isMulti = clean.includes('multi') || clean.includes('hospital') || clean.includes('polyclinic') || clean.includes('seats');
+          const isMulti = fallbackSlug.includes('multi') || fallbackSlug.includes('hospital') || fallbackSlug.includes('polyclinic') || fallbackSlug.includes('seats');
           const defaultSeats = isMulti ? 5 : 1;
           const defaultPlan = isMulti ? 'Free Trial (14 Days — 2 to 5 Seats) (₹0)' : 'Free Trial (14 Days — 1 Seat) (₹0)';
 
           matchedClinic = {
-            id: clean,
-            docId: clean,
-            clinicId: `CLN-${clean.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}`,
+            id: fallbackSlug,
+            docId: fallbackSlug,
+            clinicId: `CLN-${fallbackSlug.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}`,
             name: displayName,
             ownerName: `Dr. ${formattedName.replace(/Clinic|Hospital|Care|Center/gi, '').trim() || 'Consultant'}`,
-            email: `contact@${clean}.com`,
-            slug: clean,
-            alias: clean,
+            email: `contact@${fallbackSlug}.com`,
+            slug: fallbackSlug,
+            alias: fallbackSlug,
             phone: '+91 98765 43210',
             address: `${displayName}, Medical Suites`,
             doctorSeats: defaultSeats,
@@ -1336,43 +1425,48 @@
         matchedClinic = clinicSource[0] || INITIAL_CLINICS[0];
       }
 
+      // Exact canonical slug sourced from the clinic database record
+      const canonicalClinicSlug = canonicalSlug(matchedClinic?.slug || routeSlug) || matchedClinic?.slug || canonicalSlug(routeSlug) || 'clinic';
+      const normalizedClinic = { ...matchedClinic, slug: canonicalClinicSlug };
+
       // Find primary doctor for this clinic
       let doc = doctorSource.find(d =>
-        d.clinicId === matchedClinic.clinicId ||
-        d.clinicSlug === matchedClinic.slug ||
-        (matchedClinic.alias && d.clinicSlug === matchedClinic.alias) ||
-        (d.clinicName && matchedClinic.name && d.clinicName.toLowerCase() === matchedClinic.name.toLowerCase())
+        (normalizedClinic.clinicId && d.clinicId === normalizedClinic.clinicId) ||
+        canonicalSlug(d.clinicSlug) === canonicalClinicSlug ||
+        (normalizedClinic.alias && canonicalSlug(d.clinicSlug) === canonicalSlug(normalizedClinic.alias)) ||
+        (d.clinicName && normalizedClinic.name && d.clinicName.toLowerCase() === normalizedClinic.name.toLowerCase())
       );
 
       if (!doc) {
         doc = {
-          id: `doc_${matchedClinic.slug}`,
-          email: matchedClinic.email,
-          doctorName: matchedClinic.ownerName || 'Doctor',
+          id: `doc_${canonicalClinicSlug}`,
+          email: normalizedClinic.email,
+          doctorName: normalizedClinic.ownerName || 'Doctor',
           specialization: 'Lead Physician & Clinic Admin',
           roomNumber: 'Consultation Room 1',
-          clinicName: matchedClinic.name,
-          clinicAddress: matchedClinic.address,
-          clinicSlug: matchedClinic.slug,
-          clinicId: matchedClinic.clinicId,
-          phone: matchedClinic.phone,
+          clinicName: normalizedClinic.name,
+          clinicAddress: normalizedClinic.address,
+          clinicSlug: canonicalClinicSlug,
+          clinicId: normalizedClinic.clinicId,
+          phone: normalizedClinic.phone,
           avgConsultationTime: 8.0,
           qualifications: 'MBBS, MD',
-          doctorSeats: matchedClinic.doctorSeats,
-          subscriptionPlan: matchedClinic.subscriptionPlan,
-          status: 'Available'
+          doctorSeats: normalizedClinic.doctorSeats,
+          subscriptionPlan: normalizedClinic.subscriptionPlan,
+          status: 'Available',
+          isDynamic: Boolean(normalizedClinic.isDynamic)
         };
       }
 
-      // Enforce canonical slug normalization across clinic & doctor
-      if (matchedClinic) {
-        matchedClinic.slug = canonicalSlug(matchedClinic.slug || routeSlug);
-      }
-      if (doc) {
-        doc.clinicSlug = canonicalSlug(doc.clinicSlug || matchedClinic?.slug || routeSlug);
-      }
+      // Enforce authoritative canonical clinic.slug across clinic & doctor (database clinic.slug always wins)
+      const normalizedDoc = {
+        ...doc,
+        clinicSlug: canonicalClinicSlug,
+        clinicId: doc.clinicId || normalizedClinic.clinicId,
+        clinicName: normalizedClinic.name || doc.clinicName
+      };
 
-      return { clinic: matchedClinic, doctor: doc };
+      return { clinic: normalizedClinic, doctor: normalizedDoc };
     }
 
     function getDoctorScopeKey(doctor) {
@@ -2114,21 +2208,27 @@
         return resolveClinicAndDoctor(currentRoute.slug, clinicsList, doctorsList).clinic;
       }, [currentRoute.slug, clinicsList, doctorsList]);
 
-      // Active Logged-in Doctor initialized SYNCHRONOUSLY to matching clinic doctor
+      // Active Logged-in Doctor initialized SYNCHRONOUSLY to matching clinic doctor from stored DB list
       const [activeDoctor, setActiveDoctor] = useState(() => {
         const initialSlug = parseLocationRoute().slug;
-        return resolveClinicAndDoctor(initialSlug, INITIAL_CLINICS, DEMO_DOCTORS).doctor;
+        return resolveClinicAndDoctor(initialSlug, clinicsList, doctorsList).doctor;
       });
 
-      // Synchronize activeDoctor whenever activeDoctorClinic changes (dashboard route only)
+      // Synchronize activeDoctor whenever activeDoctorClinic changes or upgrades from dynamic placeholder
       useEffect(() => {
         if (currentRoute.mode !== 'doctor') return;
         if (activeDoctorClinic) {
           const { doctor } = resolveClinicAndDoctor(activeDoctorClinic.slug, clinicsList, doctorsList);
-          const targetDoctor =
-            (!activeDoctor || (activeDoctor.clinicId !== activeDoctorClinic.clinicId && activeDoctor.clinicSlug !== activeDoctorClinic.slug))
-              ? doctor
-              : activeDoctor;
+          const slugMismatch = activeDoctor && canonicalSlug(activeDoctor.clinicSlug) !== canonicalSlug(activeDoctorClinic.slug);
+          const sameClinic = activeDoctor && (
+            activeDoctor.clinicId === activeDoctorClinic.clinicId ||
+            canonicalSlug(activeDoctor.clinicSlug) === canonicalSlug(activeDoctorClinic.slug)
+          );
+          const upgradeDynamic = Boolean(activeDoctor?.isDynamic && doctor && !doctor.isDynamic);
+          const targetDoctor = (!activeDoctor || !sameClinic || upgradeDynamic)
+            ? doctor
+            : (slugMismatch ? { ...activeDoctor, clinicSlug: activeDoctorClinic.slug } : activeDoctor);
+
           if (targetDoctor) {
             if (targetDoctor !== activeDoctor) {
               setActiveDoctor(targetDoctor);
@@ -2217,21 +2317,17 @@
         navigateTo('/login', { replace: true });
       }, [navigateTo]);
 
-      const publicPatientDoctor = useMemo(() => {
+      const publicPatientResolution = useMemo(() => {
         const isMobileRoute = currentRoute.mode === 'mobile_checkin' || currentRoute.mode === 'mobile_queue' || currentRoute.mode === 'public_patient';
         if (isMobileRoute && currentRoute.slug) {
-          const target = currentRoute.slug.toLowerCase().trim();
-          const match = doctorsList.find(d => d.clinicSlug?.toLowerCase() === target || d.clinicId?.toLowerCase() === target);
-          if (match) return match;
-          const clinicMatch = clinicsList.find(c => c.slug?.toLowerCase() === target || c.clinicId?.toLowerCase() === target);
-          if (clinicMatch) {
-            return resolveClinicAndDoctor(clinicMatch.slug, clinicsList, doctorsList).doctor;
-          }
-          // Dynamically resolve exact clinic and doctor from route slug
-          return resolveClinicAndDoctor(target, clinicsList, doctorsList).doctor;
+          // Always resolve via canonical clinic.slug from clinics database (never bypass clinicsList)
+          return resolveClinicAndDoctor(currentRoute.slug, clinicsList, doctorsList);
         }
-        return activeDoctor;
-      }, [currentRoute, doctorsList, clinicsList, activeDoctor]);
+        return { clinic: activeDoctorClinic, doctor: activeDoctor };
+      }, [currentRoute, doctorsList, clinicsList, activeDoctorClinic, activeDoctor]);
+
+      const publicPatientClinic = publicPatientResolution.clinic;
+      const publicPatientDoctor = publicPatientResolution.doctor;
 
       const [doctorViewTab, setDoctorViewTab] = useState('doctor');
       const [doctorModalTab, setDoctorModalTab] = useState('list'); // 'list' | 'add'
@@ -2245,10 +2341,11 @@
 
 
       const isPublicPatientClinicSuspended = useMemo(() => {
-        const slug = publicPatientDoctor?.clinicSlug || '';
-        const c = clinicsList.find(cl => cl.slug === slug);
+        if (publicPatientClinic && publicPatientClinic.status === 'SUSPENDED') return true;
+        const slug = canonicalSlug(publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug || '');
+        const c = clinicsList.find(cl => canonicalSlug(cl.slug) === slug);
         return c?.status === 'SUSPENDED';
-      }, [clinicsList, publicPatientDoctor]);
+      }, [clinicsList, publicPatientClinic, publicPatientDoctor]);
 
       const handleOnboardClinic = (newClinicData) => {
         // Generate a guaranteed clean unique slug and Firestore doc ID
@@ -3150,7 +3247,7 @@
               body: JSON.stringify({ queue: updated })
             }).catch(() => {});
           }
-          alert(`Queue is empty for ${formatDoctorName(activeDoctor.doctorName)}! Patients can scan your unique counter QR code to check in.`);
+          alert(`Queue is empty for ${formatDoctorName(activeDoctor.doctorName, activeDoctor.clinicName)}! Patients can scan your unique counter QR code to check in.`);
           return;
         }
 
@@ -3181,7 +3278,7 @@
 
         audioService.announceCall(nextPatient.tokenNumber, nextPatient.patient?.name);
 
-        const waMessage = `Token ${nextPatient.tokenNumber}: ${formatDoctorName(activeDoctor.doctorName)} is ready for you now. Please step inside ${activeDoctor.roomNumber}.`;
+        const waMessage = `Token ${nextPatient.tokenNumber}: ${formatDoctorName(activeDoctor.doctorName, activeDoctor.clinicName)} is ready for you now. Please step inside ${activeDoctor.roomNumber}.`;
         dispatchWhatsAppMessage(nextPatient.patient?.phone, waMessage, 'CALL_NEXT');
       };
 
@@ -3195,20 +3292,24 @@
           return null;
         }
 
-        // Dynamically extract clinic slug from URL pathname (admin.goyoh.in/checkin/[clinic-slug])
+        // Resolve canonical clinic.slug from URL route (/q/:slug, /checkin/:slug, /queue/:slug) mapped to database clinic record
         let urlSlug = '';
         if (typeof window !== 'undefined') {
           const path = window.location.pathname || '';
           const hash = window.location.hash || '';
-          if (path.includes('/checkin/')) {
-            urlSlug = path.split('/checkin/')[1]?.split('/')[0]?.split('?')[0];
-          } else if (hash.includes('/checkin/')) {
-            urlSlug = hash.split('/checkin/')[1]?.split('/')[0]?.split('?')[0];
-          }
+          const extractSlugFrom = (str) => {
+            if (str.includes('/q/')) return str.split('/q/')[1]?.split('/')[0]?.split('?')[0];
+            if (str.includes('/checkin/')) return str.split('/checkin/')[1]?.split('/')[0]?.split('?')[0];
+            if (str.includes('/queue/')) return str.split('/queue/')[1]?.split('/')[0]?.split('?')[0];
+            return '';
+          };
+          urlSlug = extractSlugFrom(path) || extractSlugFrom(hash);
         }
-        const effectiveRawSlug = urlSlug || rawTargetSlug || publicPatientDoctor.clinicSlug;
-        const targetSlug = canonicalSlug(effectiveRawSlug) || effectiveRawSlug;
-        const targetDoc = doctorsList.find(d => canonicalSlug(d.clinicSlug) === targetSlug || d.clinicSlug === effectiveRawSlug) || publicPatientDoctor;
+        const lookupSlug = urlSlug || rawTargetSlug || publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug;
+        const resolvedTenant = resolveClinicAndDoctor(lookupSlug, clinicsList, doctorsList);
+        const targetClinic = resolvedTenant.clinic;
+        const targetDoc = resolvedTenant.doctor || publicPatientDoctor;
+        const targetSlug = canonicalSlug(targetClinic?.slug || targetDoc?.clinicSlug || lookupSlug) || targetClinic?.slug || lookupSlug;
         const targetQ = getQueueForSlug(clinicQueues, targetSlug);
         const waitingCount = targetQ.filter(t => t.status === 'WAITING').length;
         const patientPosition = waitingCount + 1;
@@ -3247,7 +3348,8 @@
 
         const updated = [...targetQ, newToken];
         setClinicQueues(prev => {
-          const next = { ...prev, [targetSlug]: updated, [rawTargetSlug]: updated };
+          const next = { ...prev, [targetSlug]: updated };
+          if (rawTargetSlug) next[rawTargetSlug] = updated;
           getSlugVariants(targetSlug).forEach(v => { next[v] = updated; });
           try { localStorage.setItem('smart_clinic_tenant_queues', JSON.stringify(next)); } catch(e) {}
           return next;
@@ -3258,7 +3360,8 @@
         const trackerUrl = `${effectiveBase}/queue/${targetSlug}?token=${tokenCount}`;
 
         // 1. Dispatch POST request to Render backend endpoint (/api/send-token-alert)
-        const readableClinicName = targetDoc.clinicName || targetSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const readableClinicName = targetClinic?.name || targetDoc.clinicName || targetSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const cleanFormattedDocName = formatDoctorName(targetDoc.doctorName, readableClinicName);
         const tokenAlertPayload = {
           clinicSlug: targetSlug,
           name: cleanName,
@@ -3268,7 +3371,7 @@
           estimatedWaitMinutes,
           waitingCount,
           clinicName: readableClinicName,
-          doctorName: formatDoctorName(targetDoc.doctorName),
+          doctorName: cleanFormattedDocName,
           roomNumber: targetDoc.roomNumber || 'Consultation Room 1',
           trackerUrl,
           templateName: 'detailed_token_alert',
@@ -3277,7 +3380,7 @@
             readableClinicName,
             cleanName,
             tokenNumber,
-            formatDoctorName(targetDoc.doctorName),
+            cleanFormattedDocName,
             targetDoc.roomNumber || 'Consultation Room 1',
             `${estimatedWaitMinutes} mins`,
             String(waitingCount),
@@ -3313,7 +3416,7 @@
         addPatientToFirestore(newToken, targetSlug);
 
         // 3. Local In-App WhatsApp Notification
-        const waMessage = `🏥 GOYOH Health Connect - ${targetDoc.clinicName}\nNamaste ${name.trim()}! Your digital token is confirmed:\n\n🎫 Token: ${tokenNumber}\n🩺 Doctor: ${formatDoctorName(targetDoc.doctorName)}\n📍 Room: ${targetDoc.roomNumber}\n⏱️ Est. Wait: ~${estimatedWaitMinutes} mins (${waitingCount} ahead)\n\n🔴 Track live queue:\n${trackerUrl}`;
+        const waMessage = `🏥 GOYOH Health Connect - ${readableClinicName}\nNamaste ${name.trim()}! Your digital token is confirmed:\n\n🎫 Token: ${tokenNumber}\n🩺 Doctor: ${cleanFormattedDocName}\n📍 Room: ${targetDoc.roomNumber}\n⏱️ Est. Wait: ~${estimatedWaitMinutes} mins (${waitingCount} ahead)\n\n🔴 Track live queue:\n${trackerUrl}`;
         dispatchWhatsAppMessage(phone, waMessage, 'REGISTER');
 
         // 4. Persist in local storage
@@ -3475,7 +3578,8 @@
 
         // 6. Trigger 10-Second Automated WhatsApp Prescription Dispatch (Meta Cloud API / Cloud Functions)
         const cleanPhone = (activeToken.patient?.phone || '').replace(/[^0-9]/g, '');
-        const waText = `Hello ${activeToken.patient?.name}, your official digital prescription from ${formatDoctorName(activeDoctor.doctorName)} at ${activeDoctor.clinicName} is ready. Token: ${activeToken.tokenNumber}. Rx: ${rxNotes ? rxNotes.slice(0, 100) + '...' : 'Take prescribed rest'}. Wish you a speedy recovery!`;
+        const cleanActiveDocName = formatDoctorName(activeDoctor.doctorName, activeDoctor.clinicName);
+        const waText = `Hello ${activeToken.patient?.name}, your official digital prescription from ${cleanActiveDocName} at ${activeDoctor.clinicName} is ready. Token: ${activeToken.tokenNumber}. Rx: ${rxNotes ? rxNotes.slice(0, 100) + '...' : 'Take prescribed rest'}. Wish you a speedy recovery!`;
         const waSendLink = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(waText)}`;
 
         dispatchWhatsAppMessage(activeToken.patient?.phone, waText, 'PRESCRIPTION');
@@ -3486,7 +3590,7 @@
           tokenNumber: activeToken.tokenNumber,
           clinicSlug: doctorSlug,
           clinicName: activeDoctor.clinicName,
-          doctorName: formatDoctorName(activeDoctor.doctorName),
+          doctorName: cleanActiveDocName,
           roomNumber: activeDoctor.roomNumber,
           rxNotes: rxNotes || 'Consultation Completed',
           templateName: templateName || 'Standard Prescription',
@@ -3561,9 +3665,9 @@
       };
 
       const handleUpdateProfile = (updatedData) => {
-        // Regenerate slug from doctorName + clinicName if either changed
-        const newSlug = updatedData.clinicSlug || slugify(`${updatedData.doctorName}-${updatedData.clinicName}`);
-        const merged = { ...activeDoctor, ...updatedData, clinicSlug: newSlug };
+        // Always preserve canonical clinic.slug from the database — never regenerate from doctorName + clinicName
+        const preservedSlug = canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug || updatedData?.clinicSlug) || activeDoctor?.clinicSlug || '';
+        const merged = { ...activeDoctor, ...updatedData, clinicSlug: preservedSlug };
         // Update in doctorsList too
         setDoctorsList(prev => prev.map(d => d.id === merged.id ? merged : d));
         setActiveDoctor(merged);
@@ -3906,6 +4010,7 @@
         }
 
         if (currentRoute.mode === 'mobile_queue') {
+          const canonicalRouteSlug = canonicalSlug(publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug) || publicPatientDoctor?.clinicSlug;
           return (
             <MobileLiveQueueView
               doctor={publicPatientDoctor}
@@ -3914,7 +4019,7 @@
               patientTokenId={patientTokenId}
               avgConsultationTime={publicClinicAvgTime}
               onResetToken={() => setPatientTokenId(null)}
-              onRegisterAnother={() => navigateTo(`/checkin/${publicPatientDoctor.clinicSlug}`)}
+              onRegisterAnother={() => navigateTo(`/q/${canonicalRouteSlug}`)}
               qrBaseUrl={qrBaseUrl}
               clinicDashboardPath={clinicDashboardPath}
               onBackToDashboard={handleBackToClinicDashboard}
@@ -3922,6 +4027,7 @@
           );
         }
 
+        const canonicalCheckinSlug = canonicalSlug(publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug) || publicPatientDoctor?.clinicSlug;
         return (
           <MobileCheckinLandingView
             doctor={publicPatientDoctor}
@@ -3929,7 +4035,7 @@
             patientTokenId={patientTokenId}
             avgConsultationTime={publicClinicAvgTime}
             onRegister={handleRegisterPatient}
-            onViewExistingQueue={(tok) => navigateTo(`/queue/${publicPatientDoctor.clinicSlug}?token=${String(tok).replace('#', '')}`)}
+            onViewExistingQueue={(tok) => navigateTo(`/queue/${canonicalCheckinSlug}?token=${String(tok).replace('#', '')}`)}
             qrBaseUrl={qrBaseUrl}
             clinicDashboardPath={clinicDashboardPath}
             onBackToDashboard={handleBackToClinicDashboard}
@@ -4228,7 +4334,7 @@
                       </span>
                     </div>
                     <div className="flex items-center space-x-1.5 text-[11px] sm:text-xs text-slate-400 truncate">
-                      <span className="text-teal-400 font-semibold truncate">{formatDoctorName(activeDoctor?.doctorName)}</span>
+                      <span className="text-teal-400 font-semibold truncate">{formatDoctorName(activeDoctor?.doctorName, activeDoctor?.clinicName)}</span>
                       <span>•</span>
                       <span className="truncate">{activeDoctor?.roomNumber}</span>
                     </div>
@@ -4254,7 +4360,7 @@
                   </button>
                   <button
                     type="button"
-                    onClick={() => navigateTo(`/q/${activeDoctor?.clinicSlug || 'clinic'}`)}
+                    onClick={() => navigateTo(`/q/${canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug) || activeDoctor?.clinicSlug || 'clinic'}`)}
                     className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer whitespace-nowrap"
                     title="Open Patient Queue & Self Check-in Link"
                   >
@@ -4410,9 +4516,9 @@
               onResetQrBaseUrl={handleResetQrBaseUrl}
               onTestRoute={() => {
                 setShowQRModal(false);
-                const targetSlug = activeDoctor?.clinicSlug || 'clinic';
+                const targetSlug = canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug) || activeDoctor?.clinicSlug || 'clinic';
                 const hasQrHistoryState = typeof window !== 'undefined' && window.history && window.history.state?.qrModal;
-                navigateTo(`/checkin/${targetSlug}`, {
+                navigateTo(`/q/${targetSlug}`, {
                   replace: Boolean(hasQrHistoryState),
                   state: {
                     view: 'mobile_checkin',
@@ -5567,7 +5673,7 @@
             <div className="min-w-0 flex-1">
               <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
                 <span className="w-3 h-3 rounded-full bg-emerald-400 animate-ping flex-shrink-0"></span>
-                <h2 className="text-sm sm:text-xl font-bold text-white truncate min-w-0">{formatDoctorName(doctor.doctorName)}, {doctor.specialization}</h2>
+                <h2 className="text-sm sm:text-xl font-bold text-white truncate min-w-0">{formatDoctorName(doctor.doctorName, doctor.clinicName)}, {doctor.specialization}</h2>
                 <span className="hidden sm:inline-block text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-teal-400 border border-slate-700 font-mono whitespace-nowrap flex-shrink-0">
                   /q/{effectiveSlug || doctor.clinicSlug}
                 </span>
@@ -6271,18 +6377,19 @@
           return;
         }
 
-        // Dynamically extract clinic slug from URL pathname across all check-in routes (admin.goyoh.in/checkin/[clinic-slug])
-        let dynamicClinicSlug = '';
+        // Always use canonical clinic.slug resolved from the database; extract /q/ or /checkin/ only as fallback
+        let urlRouteSlug = '';
         if (typeof window !== 'undefined') {
           const path = window.location.pathname || '';
           const hash = window.location.hash || '';
-          if (path.includes('/checkin/')) {
-            dynamicClinicSlug = path.split('/checkin/')[1]?.split('/')[0]?.split('?')[0];
-          } else if (hash.includes('/checkin/')) {
-            dynamicClinicSlug = hash.split('/checkin/')[1]?.split('/')[0]?.split('?')[0];
-          }
+          const extractSlug = (str) => {
+            if (str.includes('/q/')) return str.split('/q/')[1]?.split('/')[0]?.split('?')[0];
+            if (str.includes('/checkin/')) return str.split('/checkin/')[1]?.split('/')[0]?.split('?')[0];
+            return '';
+          };
+          urlRouteSlug = extractSlug(path) || extractSlug(hash);
         }
-        const effectiveClinicSlug = dynamicClinicSlug || doctor?.clinicSlug || 'apollo-clinic';
+        const effectiveClinicSlug = canonicalSlug(doctor?.clinicSlug || urlRouteSlug) || doctor?.clinicSlug || urlRouteSlug;
 
         setIsSubmitting(true);
         try {
@@ -6352,7 +6459,7 @@
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-teal-500/10 border border-teal-500/30 text-teal-400 flex items-center justify-center text-2xl mb-2.5 shadow-inner">
                   🩺
                 </div>
-                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">{formatDoctorName(doctor.doctorName)}</h1>
+                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">{formatDoctorName(doctor.doctorName, doctor.clinicName)}</h1>
                 <p className="text-xs font-semibold text-teal-400 mt-0.5">{doctor.specialization}</p>
                 <div className="mt-2.5 inline-flex items-center space-x-2 bg-slate-950 px-3 py-1 rounded-full border border-slate-800 text-[11px] text-slate-400">
                   <span>📍 {doctor.roomNumber}</span>
@@ -6589,15 +6696,16 @@
 
       const tokenDisplay = myToken?.tokenNumber ? formatTokenNumber(myToken.tokenNumber) : (queryToken ? formatTokenNumber(queryToken) : '#--');
       const cleanTokenNum = String(tokenDisplay).replace('#', '');
+      const canonicalQueueSlug = canonicalSlug(doctor?.clinicSlug || doctor?.clinicId) || doctor?.clinicSlug;
       const persistentUrl = typeof window !== 'undefined'
-        ? `${window.location.origin}/queue/${doctor.clinicSlug}?token=${cleanTokenNum}`
+        ? `${window.location.origin}/queue/${canonicalQueueSlug}?token=${cleanTokenNum}`
         : '';
 
       const handleShareToken = () => {
         if (navigator.share) {
           navigator.share({
             title: `${doctor.clinicName} - My Token ${tokenDisplay}`,
-            text: `My live OPD Token is ${tokenDisplay} at ${doctor.clinicName} (${formatDoctorName(doctor.doctorName)}). Track real-time queue:`,
+            text: `My live OPD Token is ${tokenDisplay} at ${doctor.clinicName} (${formatDoctorName(doctor.doctorName, doctor.clinicName)}). Track real-time queue:`,
             url: persistentUrl
           }).catch(() => {});
         } else {
@@ -6607,7 +6715,7 @@
         }
       };
 
-      const whatsappMessage = `🏥 GOYOH Health Connect - ${doctor.clinicName}\nHello! My live OPD Token is ${tokenDisplay} with ${formatDoctorName(doctor.doctorName)}.\n\n🔴 Track live queue in real-time:\n${persistentUrl}`;
+      const whatsappMessage = `🏥 GOYOH Health Connect - ${doctor.clinicName}\nHello! My live OPD Token is ${tokenDisplay} with ${formatDoctorName(doctor.doctorName, doctor.clinicName)}.\n\n🔴 Track live queue in real-time:\n${persistentUrl}`;
       const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(whatsappMessage)}`;
 
       return (
@@ -6631,7 +6739,7 @@
                 </div>
                 <div className="min-w-0">
                   <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{doctor.clinicName}</h2>
-                  <p className="text-[10px] text-teal-400 font-semibold">{formatDoctorName(doctor.doctorName)} • {doctor.roomNumber}</p>
+                  <p className="text-[10px] text-teal-400 font-semibold">{formatDoctorName(doctor.doctorName, doctor.clinicName)} • {doctor.roomNumber}</p>
                 </div>
               </div>
             </div>
@@ -7243,13 +7351,14 @@
             <div className="lg:col-span-4 bg-slate-900 border-2 border-slate-800 rounded-[36px] p-6 text-center flex flex-col items-center justify-center space-y-3">
               {(() => {
                 const effectiveBase = (qrBaseUrl || (typeof window !== 'undefined' && localStorage.getItem('goyoh_qr_base_url')) || (window.location.origin.startsWith('http') ? window.location.origin : 'http://localhost:3000')).replace(/\/+$/, '');
-                const qrLink = `${effectiveBase}/checkin/${doctor.clinicSlug}`;
+                const canonicalQrSlug = canonicalSlug(doctor?.clinicSlug || doctor?.clinicId) || doctor?.clinicSlug;
+                const qrLink = `${effectiveBase}/q/${canonicalQrSlug}`;
                 return (
                   <>
                     <QRCodeCanvas text={qrLink} size={180} />
                     <div className="pt-2">
                       <span className="text-xs font-black uppercase tracking-wider text-teal-400">SCAN TO GET A TOKEN</span>
-                      <h4 className="text-sm font-bold text-white mt-0.5">/checkin/{doctor.clinicSlug}</h4>
+                      <h4 className="text-sm font-bold text-white mt-0.5">/q/{canonicalQrSlug}</h4>
                       <p className="text-[11px] text-slate-400 mt-1 max-w-[220px]">
                         Zero download required • {doctor.clinicName}
                       </p>
@@ -7325,14 +7434,8 @@
         digitalSignature: doctor?.digitalSignature  || null,
       });
       const [sigPreview, setSigPreview] = React.useState(doctor?.digitalSignature || null);
-      const [slugPreview, setSlugPreview] = React.useState(doctor?.clinicSlug || '');
+      const lockedSlug = canonicalSlug(doctor?.clinicSlug || doctor?.clinicId) || doctor?.clinicSlug || '';
       const [profileSavedFeedback, setProfileSavedFeedback] = React.useState(false);
-
-      // Auto-update slug preview as name/clinic changes
-      React.useEffect(() => {
-        const generated = slugify(`${form.doctorName || 'dr'}-${form.clinicName || 'clinic'}`);
-        setSlugPreview(generated);
-      }, [form.doctorName, form.clinicName]);
 
       const handleField = (key, val) => setForm(prev => ({ ...prev, [key]: val }));
 
@@ -7352,7 +7455,7 @@
         e.preventDefault();
         setProfileSavedFeedback(true);
         if (onSave) {
-          onSave({ ...doctor, ...form, clinicSlug: slugPreview });
+          onSave({ ...doctor, ...form, clinicSlug: lockedSlug });
         }
         setTimeout(() => {
           setProfileSavedFeedback(false);
@@ -7686,20 +7789,20 @@
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                       <div className="flex-1 space-y-2">
                         <div>
-                          <p className="text-xs font-bold text-teal-400 uppercase tracking-wider">Auto-Generated Clinic Slug & Public QR Route</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5">Updates dynamically as doctor name or clinic name changes</p>
+                          <p className="text-xs font-bold text-teal-400 uppercase tracking-wider">Canonical Clinic Slug &amp; Public QR Route</p>
+                          <p className="text-[11px] text-slate-400 mt-0.5">Locked to your database clinic.slug across Dashboard, QR Check-In, and WhatsApp links</p>
                         </div>
                         <div className="space-y-1.5">
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] text-slate-500 font-mono">Route:</span>
                             <code className="text-xs font-extrabold text-teal-300 font-mono bg-slate-950 px-2 py-0.5 rounded-lg border border-teal-500/20">
-                              /checkin/{slugPreview || '...'}
+                              /q/{lockedSlug || '...'}
                             </code>
                           </div>
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] text-slate-500 font-mono">URL:</span>
                             <code className="text-[10px] font-mono text-slate-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-800 break-all">
-                              {safeBaseUrl}/checkin/{slugPreview || '...'}
+                              {safeBaseUrl}/q/{lockedSlug || '...'}
                             </code>
                           </div>
                         </div>
@@ -7707,7 +7810,7 @@
                       {/* Live scannable QR preview */}
                       <div className="flex flex-col items-center bg-slate-950 p-2.5 rounded-2xl border border-teal-500/20 shadow-inner">
                         <QRCodeCanvas
-                          text={`${safeBaseUrl}/q/${slugPreview || 'preview'}`}
+                          text={`${safeBaseUrl}/q/${lockedSlug || 'preview'}`}
                           size={96}
                         />
                         <span className="text-[9px] text-teal-400 font-mono font-bold mt-1 text-center">Live Desk QR</span>
@@ -7940,8 +8043,8 @@
       }, [qrBaseUrl]);
 
       const effectiveOrigin = (qrBaseUrl || (typeof window !== 'undefined' && localStorage.getItem('goyoh_qr_base_url')) || (window.location.origin.startsWith('http') ? window.location.origin : 'http://localhost:3000')).replace(/\/+$/, '');
-      const targetSlug = (doctor && (doctor.clinicSlug || doctor.clinicId)) || "ankitha-clinic";
-      const absoluteQrUrl = `${effectiveOrigin}/checkin/${targetSlug}`;
+      const targetSlug = canonicalSlug(doctor && (doctor.clinicSlug || doctor.clinicId)) || (doctor && (doctor.clinicSlug || doctor.clinicId)) || "ankitha-clinic";
+      const absoluteQrUrl = `${effectiveOrigin}/q/${targetSlug}`;
       const isLocalhost = effectiveOrigin.includes('localhost') || effectiveOrigin.includes('127.0.0.1');
 
       const handlePrint = () => {
@@ -8007,7 +8110,7 @@
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5 truncate">{formatDoctorName(doctor.doctorName)} • {doctor.clinicName}</p>
+                  <p className="text-xs text-slate-400 mt-0.5 truncate">{formatDoctorName(doctor.doctorName, doctor.clinicName)} • {doctor.clinicName}</p>
                 </div>
               </div>
               <button
@@ -8025,7 +8128,7 @@
               <div className="space-y-1">
                 <span className="text-[11px] font-black uppercase tracking-widest text-teal-600">SMART CLINIC CHECK-IN</span>
                 <h2 className="text-xl font-black text-slate-900">{doctor.clinicName}</h2>
-                <p className="text-xs font-bold text-slate-600">{formatDoctorName(doctor.doctorName)} • {doctor.roomNumber}</p>
+                <p className="text-xs font-bold text-slate-600">{formatDoctorName(doctor.doctorName, doctor.clinicName)} • {doctor.roomNumber}</p>
               </div>
 
               <div className="flex justify-center">
@@ -8956,7 +9059,7 @@
                             </td>
 
                             <td className="py-3.5 px-4">
-                              <div className="font-bold text-slate-200">{clinic.ownerName ? formatDoctorName(clinic.ownerName) : 'Lead Doctor'}</div>
+                              <div className="font-bold text-slate-200">{clinic.ownerName ? formatDoctorName(clinic.ownerName, clinic.name) : 'Lead Doctor'}</div>
                               <div className="text-[11px] text-slate-400">{clinic.email}</div>
                               <div className="text-[10px] text-slate-500">{clinic.phone}</div>
                             </td>
@@ -9520,7 +9623,7 @@
                       </div>
                       <div className="flex items-center justify-between text-slate-500">
                         <span>Doctor Dashboard URL:</span>
-                        <span className="text-cyan-400 font-mono font-semibold">/clinic/{previewSlug}</span>
+                        <span className="text-cyan-400 font-mono font-semibold">/clinic/{previewSlug}/dashboard</span>
                       </div>
                     </div>
                   </div>
@@ -9551,7 +9654,7 @@
             const currentOrigin = (typeof window !== 'undefined' && window.location.origin) ? window.location.origin : 'https://smart-clinic-app-cf39b.web.app';
             const publicCheckinPath = `/q/${createdCredentialsModal.slug}`;
             const publicCheckinUrl = `${currentOrigin}${publicCheckinPath}`;
-            const doctorDashPath = `/clinic/${createdCredentialsModal.slug}`;
+            const doctorDashPath = `/clinic/${createdCredentialsModal.slug}/dashboard`;
             const doctorDashUrl = `${currentOrigin}${doctorDashPath}`;
 
             return (
