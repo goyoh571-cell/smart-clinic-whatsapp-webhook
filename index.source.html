@@ -1502,61 +1502,93 @@
       return { clinic: normalizedClinic, doctor: normalizedDoc };
     }
 
+    function getClinicTenantId(entity) {
+      if (!entity) return 'default_clinic';
+      const raw = entity.clinicId || entity.clinic_id || canonicalSlug(entity.clinicSlug || entity.slug) || entity.id || 'default_clinic';
+      return String(raw).trim();
+    }
+
+    function sanitizeTenantKeyPart(val) {
+      return String(val || 'default').toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+    }
+
     function getDoctorScopeKey(doctor) {
       if (!doctor) return 'default_doctor';
-      const cKey = doctor.clinicId || doctor.clinicSlug || 'clinic';
+      const cKey = getClinicTenantId(doctor);
       const dKey = doctor.id || slugify(doctor.doctorName || 'doctor');
       return `${cKey}_${dKey}`.toLowerCase();
     }
 
-    function getDefaultPrescriptionPacks(doctorKey) {
-      return [
-        {
-          id: 'fever',
-          name: 'Fever / Viral Pack',
-          tag: 'PCM + CET',
-          color: 'amber',
-          medicines: `1. Tab Paracetamol 650 mg — 1-1-1 (After Food) x 3 Days\n2. Tab Levocetirizine 5 mg — 0-0-1 (At Bedtime) x 3 Days\n3. Tab Vitamin C 500 mg — 1-0-0 (After Food) x 5 Days\n4. Electral / ORS Solution — SOS (Sip in 1 Litre water) x 3 Days\n\nAdvice:\n• Adequate rest and hydration (minimum 2.5 - 3 Litres water)\n• Soft, non-spicy diet\n• Temperature monitoring every 6 hours. SOS if fever > 101°F`,
-          isCustom: false,
-          doctorId: doctorKey
-        },
-        {
-          id: 'cold_cough',
-          name: 'Cold & Cough Pack',
-          tag: 'ANTI-COLD',
-          color: 'sky',
-          medicines: `1. Tab Montair-LC — 0-0-1 (At Bedtime) x 5 Days\n2. Syp Dextromethorphan + CPM — 1-1-1 (2 tsp After Food) x 5 Days\n3. Tab Paracetamol 650 mg — SOS (For headache or body ache) x 3 Days\n4. Cap Karvol Plus Steam — 1-0-1 (Inhalation 5 mins) x 3 Days\n\nAdvice:\n• Warm saline gargles twice daily\n• Avoid chilled drinks, ice creams, and cold foods\n• Keep chest warm and avoid direct exposure to AC airflow`,
-          isCustom: false,
-          doctorId: doctorKey
-        },
-        {
-          id: 'gastritis',
-          name: 'Gastritis / Acidity Pack',
-          tag: 'PPI + GEL',
-          color: 'emerald',
-          medicines: `1. Cap Pantoprazole 40 mg — 1-0-0 (Before Breakfast) x 7 Days\n2. Tab Domperidone 10 mg — 1-0-1 (Before Food) x 5 Days\n3. Syp Sucralfate + Oxetacaine — 1-1-1 (2 tsp After Meals) x 5 Days\n\nAdvice:\n• Avoid spicy, oily, deep-fried food and citrus juices\n• Limit tea/coffee to max 1 small cup/day\n• Eat smaller, frequent meals; avoid lying down immediately after eating`,
-          isCustom: false,
-          doctorId: doctorKey
-        },
-        {
-          id: 'body_pain',
-          name: 'Body Pain Pack',
-          tag: 'ACECLO + PCM',
-          color: 'rose',
-          medicines: `1. Tab Zerodol-SP — 1-0-1 (After Food) x 3 Days\n2. Cap Pan-D — 1-0-0 (Before Breakfast) x 3 Days\n3. Tab Thiocolchicoside 4 mg — 0-0-1 (At Bedtime) x 3 Days\n4. Diclofenac Gel — 1-0-1 (Apply Gently) x 5 Days\n\nAdvice:\n• Warm fomentation on painful area twice daily\n• Adequate rest and avoid heavy lifting for 3-5 days`,
-          isCustom: false,
-          doctorId: doctorKey
-        },
-        {
-          id: 'hypertension',
-          name: 'Hypertension Protocol',
-          tag: 'TELMI 40',
-          color: 'blue',
-          medicines: `1. Tab Telmisartan 40 mg — 1-0-0 (Morning After Breakfast) x 30 Days\n2. Tab Amlodipine 5 mg — 0-0-1 (Night) x 30 Days\n\nAdvice:\n• Strict low-salt diet (< 2 grams table salt per day, avoid papads & pickles)\n• 30-minute brisk walk 5 days/week\n• Maintain daily BP log (Morning & Evening)\n• Review in clinic after 14 days with BP chart`,
-          isCustom: false,
-          doctorId: doctorKey
-        }
-      ];
+    const STARTER_RX_PACK_TEMPLATES = [
+      {
+        baseId: 'fever',
+        name: 'Fever / Viral Pack',
+        tag: 'PCM + CET',
+        color: 'amber',
+        sortOrder: 1,
+        medicines: `1. Tab Paracetamol 650 mg — 1 tab TDS (After Food) x 3 Days\n2. Tab Levocetirizine 5 mg — 1 tab HS (At Bedtime) x 3 Days\n3. Tab Vitamin C 500 mg — 1 tab OD (After Food) x 5 Days\n4. Electral / ORS Solution — 1 sachet in 1 Litre water, sip throughout day\n\nAdvice:\n• Adequate rest and hydration (minimum 2.5 - 3 Litres water)\n• Soft, non-spicy diet\n• Temperature monitoring every 6 hours. SOS if fever > 101°F`
+      },
+      {
+        baseId: 'cold_cough',
+        name: 'Cold & Cough',
+        tag: 'ANTI-COLD',
+        color: 'sky',
+        sortOrder: 2,
+        medicines: `1. Tab Montair-LC — 1 tab HS (At Bedtime) x 5 Days\n2. Syp Dextromethorphan + CPM — 2 tsp TDS (After Food) x 5 Days\n3. Tab Paracetamol 650 mg — 1 tab SOS (For headache or body ache) x 3 Days\n4. Cap Karvol Plus Steam — Inhalation 2 times daily for 5 mins\n\nAdvice:\n• Warm saline gargles twice daily\n• Avoid chilled drinks, ice creams, and cold foods\n• Keep chest warm and avoid direct exposure to AC airflow`
+      },
+      {
+        baseId: 'gastritis',
+        name: 'Gastritis / Acidity',
+        tag: 'PPI + GEL',
+        color: 'emerald',
+        sortOrder: 3,
+        medicines: `1. Cap Pantoprazole 40 mg — 1 cap OD (Before Breakfast) x 7 Days\n2. Tab Domperidone 10 mg — 1 tab BD (Before Food) x 5 Days\n3. Syp Sucralfate + Oxetacaine — 2 tsp TDS (After Meals) x 5 Days\n\nAdvice:\n• Avoid spicy, oily, deep-fried food and citrus juices\n• Limit tea/coffee to max 1 small cup/day\n• Eat smaller, frequent meals; avoid lying down immediately after eating`
+      },
+      {
+        baseId: 'body_pain',
+        name: 'Body Pain Pack',
+        tag: 'ACECLO + PCM',
+        color: 'rose',
+        sortOrder: 4,
+        medicines: `1. Tab Zerodol-SP — 1 tab BD (After Food) x 3 Days\n2. Cap Pan-D — 1 cap OD (Before Breakfast) x 3 Days\n3. Tab Thiocolchicoside 4 mg — 1 tab HS (At Bedtime) x 3 Days\n4. Diclofenac Gel — Apply gently BD x 5 Days\n\nAdvice:\n• Warm fomentation on painful area twice daily\n• Adequate rest and avoid heavy lifting for 3-5 days`
+      }
+    ];
+
+    function buildStarterRxPacksForClinic(clinicId, clinicSlug = '', doctorId = '') {
+      const cid = String(clinicId || clinicSlug || 'default_clinic').trim();
+      const safeCid = sanitizeTenantKeyPart(cid);
+      const nowIso = new Date().toISOString();
+      return STARTER_RX_PACK_TEMPLATES.map((tpl) => ({
+        id: `pack_${safeCid}_${tpl.baseId}`,
+        clinic_id: cid,
+        clinicSlug: clinicSlug || '',
+        doctorId: doctorId || '',
+        name: tpl.name,
+        tag: tpl.tag,
+        color: tpl.color,
+        medicines: tpl.medicines,
+        sortOrder: tpl.sortOrder,
+        isCustom: true,
+        isStarterSeed: true,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }));
+    }
+
+    function getDefaultPrescriptionPacks(doctorOrClinicId, clinicSlug = '', doctorId = '') {
+      return buildStarterRxPacksForClinic(doctorOrClinicId, clinicSlug, doctorId);
+    }
+
+    function getClinicRxPacksStorageKey(clinicId) {
+      return `goyoh_rx_packs_cid_${sanitizeTenantKeyPart(clinicId)}`;
+    }
+
+    function getClinicFavPillsStorageKey(clinicId) {
+      return `goyoh_fav_pills_cid_${sanitizeTenantKeyPart(clinicId)}`;
+    }
+
+    function getClinicSeedFlagStorageKey(clinicId) {
+      return `goyoh_tenant_seeded_cid_${sanitizeTenantKeyPart(clinicId)}`;
     }
 
     const RX_FREQUENCY_OPTIONS = ['1-0-1', '1-0-0', '0-0-1', '1-1-1', 'SOS'];
@@ -1714,52 +1746,302 @@
       return lines.join('\n');
     }
 
-    const DEFAULT_FAVORITE_TABLETS = [
-      { id: 'fav_dolo650', label: 'Dolo 650', medLine: 'Tab Dolo 650 mg — 1 tab TDS (After Food) x 3 Days' },
-      { id: 'fav_azithral500', label: 'Azithral 500', medLine: 'Tab Azithral 500 mg — 1 tab OD (After Food) x 3 Days' },
-      { id: 'fav_augmentin625', label: 'Augmentin 625', medLine: 'Tab Augmentin 625 mg — 1 tab BD (After Food) x 5 Days' },
-      { id: 'fav_pand', label: 'Pan-D', medLine: 'Cap Pan-D — 1 cap OD (Before Breakfast) x 5 Days' },
-      { id: 'fav_montairlc', label: 'Montair LC', medLine: 'Tab Montair LC — 1 tab HS (At Bedtime) x 5 Days' },
-      { id: 'fav_rantac150', label: 'Rantac 150', medLine: 'Tab Rantac 150 mg — 1 tab BD (Before Food) x 5 Days' },
-      { id: 'fav_zerodolsp', label: 'Zerodol-SP', medLine: 'Tab Zerodol-SP — 1 tab BD (After Food) x 3 Days' }
+    const STARTER_FAVORITE_PILL_TEMPLATES = [
+      { baseId: 'dolo650', label: 'Dolo 650', sortOrder: 1, medLine: 'Tab Dolo 650 mg — 1 tab TDS (After Food) x 3 Days' },
+      { baseId: 'azithral500', label: 'Azithral 500', sortOrder: 2, medLine: 'Tab Azithral 500 mg — 1 tab OD (After Food) x 3 Days' },
+      { baseId: 'augmentin625', label: 'Augmentin 625', sortOrder: 3, medLine: 'Tab Augmentin 625 mg — 1 tab BD (After Food) x 5 Days' },
+      { baseId: 'pand', label: 'Pan-D', sortOrder: 4, medLine: 'Cap Pan-D — 1 cap OD (Before Breakfast) x 5 Days' },
+      { baseId: 'montairlc', label: 'Montair LC', sortOrder: 5, medLine: 'Tab Montair LC — 1 tab HS (At Bedtime) x 5 Days' },
+      { baseId: 'rantac150', label: 'Rantac 150', sortOrder: 6, medLine: 'Tab Rantac 150 mg — 1 tab BD (Before Food) x 5 Days' },
+      { baseId: 'zerodolsp', label: 'Zerodol-SP', sortOrder: 7, medLine: 'Tab Zerodol-SP — 1 tab BD (After Food) x 3 Days' }
     ];
 
+    function buildStarterFavoritePillsForClinic(clinicId, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || 'default_clinic').trim();
+      const safeCid = sanitizeTenantKeyPart(cid);
+      const nowIso = new Date().toISOString();
+      return STARTER_FAVORITE_PILL_TEMPLATES.map((tpl) => ({
+        id: `pill_${safeCid}_${tpl.baseId}`,
+        clinic_id: cid,
+        clinicSlug: clinicSlug || '',
+        label: tpl.label,
+        medLine: tpl.medLine,
+        sortOrder: tpl.sortOrder,
+        isCustom: true,
+        isStarterSeed: true,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }));
+    }
+
     function getClinicFavoriteTabletsKey(clinicKey) {
-      const safe = String(clinicKey || 'default').toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
-      return `goyoh_clinic_fav_tablets_${safe}`;
+      return getClinicFavPillsStorageKey(clinicKey);
     }
 
-    function loadClinicFavoriteTablets(clinicKey, doctor) {
-      try {
-        const raw = localStorage.getItem(getClinicFavoriteTabletsKey(clinicKey));
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-      if (doctor && Array.isArray(doctor.favoriteTablets) && doctor.favoriteTablets.length > 0) {
-        return doctor.favoriteTablets;
-      }
-      return DEFAULT_FAVORITE_TABLETS;
-    }
+    // Auto-seed 4 cloned editable rx_packs & 7 starter favorite_pills strictly tied to clinic_id
+    function cloneStarterPacksAndPillsForClinic(clinicId, clinicSlug = '', doctorId = '', writeFirestore = true) {
+      const cid = String(clinicId || clinicSlug || 'default_clinic').trim();
+      const safeCid = sanitizeTenantKeyPart(cid);
+      const starterPacks = buildStarterRxPacksForClinic(cid, clinicSlug, doctorId);
+      const starterPills = buildStarterFavoritePillsForClinic(cid, clinicSlug);
 
-    function saveClinicFavoriteTablets(clinicKey, tabletsList, clinicSlug) {
-      const list = Array.isArray(tabletsList) ? tabletsList : DEFAULT_FAVORITE_TABLETS;
       try {
-        localStorage.setItem(getClinicFavoriteTabletsKey(clinicKey), JSON.stringify(list));
+        localStorage.setItem(getClinicRxPacksStorageKey(cid), JSON.stringify(starterPacks));
+        localStorage.setItem(getClinicFavPillsStorageKey(cid), JSON.stringify(starterPills));
+        localStorage.setItem(getClinicSeedFlagStorageKey(cid), '1');
       } catch (e) {}
-      const cleanSlug = canonicalSlug(clinicSlug) || clinicSlug;
-      if (cleanSlug) {
+
+      if (writeFirestore) {
         try {
           const db = getFirebaseDb();
           if (db && typeof db.collection === 'function') {
-            db.collection('clinics').doc(cleanSlug).set({
-              favoriteTablets: list,
-              favoriteTabletsUpdatedAt: new Date().toISOString()
-            }, { merge: true }).catch(() => {});
+            starterPacks.forEach((p) => {
+              const docId = `${safeCid}__${p.id}`;
+              db.collection('rx_packs').doc(docId).set(p, { merge: true }).catch(() => {});
+            });
+            starterPills.forEach((pill) => {
+              const docId = `${safeCid}__${pill.id}`;
+              db.collection('favorite_pills').doc(docId).set(pill, { merge: true }).catch(() => {});
+            });
+            const cleanSlug = canonicalSlug(clinicSlug);
+            if (cleanSlug) {
+              db.collection('clinics').doc(cleanSlug).set({
+                starterPacksSeeded: true,
+                starterSeededAt: new Date().toISOString()
+              }, { merge: true }).catch(() => {});
+            }
           }
         } catch (e) {}
       }
+      return { starterPacks, starterPills };
+    }
+
+    function loadLocalClinicRxPacks(clinicId, clinicSlug = '', doctorId = '') {
+      const cid = String(clinicId || clinicSlug || 'default_clinic').trim();
+      try {
+        const seeded = localStorage.getItem(getClinicSeedFlagStorageKey(cid)) === '1';
+        const raw = localStorage.getItem(getClinicRxPacksStorageKey(cid));
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            if (parsed.length > 0 || seeded) {
+              return parsed.filter(p => p && (!p.clinic_id || String(p.clinic_id) === cid));
+            }
+          }
+        }
+        if (seeded) return [];
+      } catch (e) {}
+      const { starterPacks } = cloneStarterPacksAndPillsForClinic(cid, clinicSlug, doctorId, true);
+      return starterPacks;
+    }
+
+    function loadClinicFavoriteTablets(clinicId, doctor = null) {
+      const cid = String(clinicId || getClinicTenantId(doctor) || 'default_clinic').trim();
+      const cSlug = canonicalSlug(doctor?.clinicSlug || '') || '';
+      try {
+        const seeded = localStorage.getItem(getClinicSeedFlagStorageKey(cid)) === '1';
+        const raw = localStorage.getItem(getClinicFavPillsStorageKey(cid));
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            if (parsed.length > 0 || seeded) {
+              return parsed.filter(p => p && (!p.clinic_id || String(p.clinic_id) === cid));
+            }
+          }
+        }
+        if (seeded) return [];
+      } catch (e) {}
+      const { starterPills } = cloneStarterPacksAndPillsForClinic(cid, cSlug, doctor?.id || '', true);
+      return starterPills;
+    }
+
+    async function fetchClinicRxPacksFromDb(clinicId, clinicSlug = '', doctorId = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid) return [];
+      const db = getFirebaseDb();
+      if (!db || typeof db.collection !== 'function') {
+        return loadLocalClinicRxPacks(cid, clinicSlug, doctorId);
+      }
+      try {
+        const snap = await db.collection('rx_packs').where('clinic_id', '==', cid).get();
+        const rows = [];
+        if (snap && snap.forEach) {
+          snap.forEach((doc) => {
+            const d = doc.data() || {};
+            if (String(d.clinic_id || '') === cid) {
+              rows.push({ ...d, id: d.id || doc.id });
+            }
+          });
+        }
+        if (rows.length > 0) {
+          rows.sort((a, b) => (Number(a.sortOrder) || 999) - (Number(b.sortOrder) || 999));
+          try {
+            localStorage.setItem(getClinicRxPacksStorageKey(cid), JSON.stringify(rows));
+            localStorage.setItem(getClinicSeedFlagStorageKey(cid), '1');
+          } catch (e) {}
+          return rows;
+        }
+      } catch (err) {
+        console.warn('[rx_packs Query Warning]:', err);
+      }
+      return loadLocalClinicRxPacks(cid, clinicSlug, doctorId);
+    }
+
+    async function fetchClinicFavoritePillsFromDb(clinicId, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid) return [];
+      const db = getFirebaseDb();
+      if (!db || typeof db.collection !== 'function') {
+        return loadClinicFavoriteTablets(cid, { clinicSlug });
+      }
+      try {
+        const snap = await db.collection('favorite_pills').where('clinic_id', '==', cid).get();
+        const rows = [];
+        if (snap && snap.forEach) {
+          snap.forEach((doc) => {
+            const d = doc.data() || {};
+            if (String(d.clinic_id || '') === cid) {
+              rows.push({ ...d, id: d.id || doc.id });
+            }
+          });
+        }
+        if (rows.length > 0) {
+          rows.sort((a, b) => (Number(a.sortOrder) || 999) - (Number(b.sortOrder) || 999));
+          try {
+            localStorage.setItem(getClinicFavPillsStorageKey(cid), JSON.stringify(rows));
+            localStorage.setItem(getClinicSeedFlagStorageKey(cid), '1');
+          } catch (e) {}
+          return rows;
+        }
+      } catch (err) {
+        console.warn('[favorite_pills Query Warning]:', err);
+      }
+      return loadClinicFavoriteTablets(cid, { clinicSlug });
+    }
+
+    function saveClinicRxPacksList(clinicId, updatedList, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid) return;
+      const scopedList = (updatedList || []).map((p, idx) => ({
+        ...p,
+        clinic_id: cid,
+        clinicSlug: clinicSlug || p.clinicSlug || '',
+        sortOrder: Number(p.sortOrder) || (idx + 1)
+      }));
+      try {
+        localStorage.setItem(getClinicRxPacksStorageKey(cid), JSON.stringify(scopedList));
+        localStorage.setItem(getClinicSeedFlagStorageKey(cid), '1');
+        window.dispatchEvent(new CustomEvent('rx-packs-updated', { detail: { clinicId: cid } }));
+      } catch (e) {}
+    }
+
+    function upsertClinicRxPack(clinicId, clinicSlug, packObj, updatedList) {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid || !packObj) return;
+      const safeCid = sanitizeTenantKeyPart(cid);
+      const scopedPack = {
+        ...packObj,
+        clinic_id: cid,
+        clinicSlug: clinicSlug || packObj.clinicSlug || '',
+        isCustom: true,
+        updatedAt: new Date().toISOString()
+      };
+      if (Array.isArray(updatedList)) {
+        saveClinicRxPacksList(cid, updatedList, clinicSlug);
+      }
+      try {
+        const db = getFirebaseDb();
+        if (db && typeof db.collection === 'function') {
+          const docId = `${safeCid}__${scopedPack.id}`;
+          db.collection('rx_packs').doc(docId).set(scopedPack, { merge: true }).catch(() => {});
+        }
+      } catch (e) {}
+    }
+
+    function deleteClinicRxPack(clinicId, packId, updatedList, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid || !packId) return;
+      const safeCid = sanitizeTenantKeyPart(cid);
+      if (Array.isArray(updatedList)) {
+        saveClinicRxPacksList(cid, updatedList, clinicSlug);
+      }
+      try {
+        const db = getFirebaseDb();
+        if (db && typeof db.collection === 'function') {
+          const docId = `${safeCid}__${packId}`;
+          db.collection('rx_packs').doc(docId).delete().catch(() => {});
+        }
+      } catch (e) {}
+    }
+
+    function saveClinicFavoriteTablets(clinicId, tabletsList, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid) return;
+      const safeCid = sanitizeTenantKeyPart(cid);
+      const scopedList = (Array.isArray(tabletsList) ? tabletsList : []).map((pill, idx) => ({
+        ...pill,
+        clinic_id: cid,
+        clinicSlug: clinicSlug || pill.clinicSlug || '',
+        sortOrder: Number(pill.sortOrder) || (idx + 1),
+        updatedAt: new Date().toISOString()
+      }));
+      try {
+        localStorage.setItem(getClinicFavPillsStorageKey(cid), JSON.stringify(scopedList));
+        localStorage.setItem(getClinicSeedFlagStorageKey(cid), '1');
+      } catch (e) {}
+      try {
+        const db = getFirebaseDb();
+        if (db && typeof db.collection === 'function') {
+          scopedList.forEach((pill) => {
+            const docId = `${safeCid}__${pill.id}`;
+            db.collection('favorite_pills').doc(docId).set(pill, { merge: true }).catch(() => {});
+          });
+        }
+      } catch (e) {}
+    }
+
+    function deleteClinicFavoritePill(clinicId, pillId, updatedList, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      if (!cid || !pillId) return;
+      const safeCid = sanitizeTenantKeyPart(cid);
+      saveClinicFavoriteTablets(cid, updatedList, clinicSlug);
+      try {
+        const db = getFirebaseDb();
+        if (db && typeof db.collection === 'function') {
+          db.collection('favorite_pills').doc(`${safeCid}__${pillId}`).delete().catch(() => {});
+        }
+      } catch (e) {}
+    }
+
+    async function purgeClinicPacksAndPills(clinicId, clinicSlug = '') {
+      const cid = String(clinicId || clinicSlug || '').trim();
+      try {
+        if (cid) {
+          localStorage.removeItem(getClinicRxPacksStorageKey(cid));
+          localStorage.removeItem(getClinicFavPillsStorageKey(cid));
+          localStorage.removeItem(getClinicSeedFlagStorageKey(cid));
+        }
+        if (clinicSlug) {
+          localStorage.removeItem(getClinicRxPacksStorageKey(clinicSlug));
+          localStorage.removeItem(getClinicFavPillsStorageKey(clinicSlug));
+          localStorage.removeItem(getClinicSeedFlagStorageKey(clinicSlug));
+        }
+      } catch (e) {}
+      try {
+        const db = getFirebaseDb();
+        if (db && typeof db.collection === 'function' && cid) {
+          const [packsSnap, pillsSnap] = await Promise.all([
+            db.collection('rx_packs').where('clinic_id', '==', cid).get().catch(() => null),
+            db.collection('favorite_pills').where('clinic_id', '==', cid).get().catch(() => null)
+          ]);
+          if (packsSnap && packsSnap.forEach) {
+            packsSnap.forEach(d => d.ref.delete().catch(() => {}));
+          }
+          if (pillsSnap && pillsSnap.forEach) {
+            pillsSnap.forEach(d => d.ref.delete().catch(() => {}));
+          }
+        }
+      } catch (e) {}
     }
 
     function stripLeadingNumbering(line) {
@@ -2867,6 +3149,7 @@
           targetPaidPrice: planDetails.targetPaidPrice,
           hasActiveSubscription: !planDetails.isTrial,
           subscriptionStatus: planDetails.isTrial ? 'TRIAL_ACTIVE' : 'PAID_ACTIVE',
+          starterPacksSeeded: true,
           createdAt: now.toISOString()
         };
 
@@ -2888,6 +3171,9 @@
           subscriptionPlan: planDetails.plan,
           createdAt: new Date().toISOString()
         };
+
+        // Auto-seed 4 cloned editable rx_packs & 7 starter favorite_pills strictly tied to new clinic's clinic_id
+        cloneStarterPacksAndPillsForClinic(clinicId, slug, newDoctor.id, true);
 
         setClinicsList(prev => [...prev.filter(c => c.slug !== slug), newClinic]);
         setDoctorsList(prev => [...prev.filter(d => d.clinicSlug !== slug), newDoctor]);
@@ -3285,6 +3571,7 @@
           if (cId) localStorage.removeItem(`smart_clinic_doctor_${cId}`);
           localStorage.removeItem(`goyoh_doctor_rx_packs_${cSlug}`);
           localStorage.removeItem(`goyoh_patient_token_${cSlug}`);
+          purgeClinicPacksAndPills(cId || cSlug, cSlug);
 
           const savedClinics = localStorage.getItem('smart_clinic_saas_clinics');
           if (savedClinics) {
@@ -5285,6 +5572,7 @@
           <main className="flex-1 flex flex-col">
             {doctorViewTab === 'doctor' && (
               <DoctorDashboardView
+                key={getClinicTenantId(activeDoctor)}
                 doctor={activeDoctor}
                 queue={currentQueue}
                 activeToken={activeToken}
@@ -5326,6 +5614,7 @@
                     <span className="text-slate-400 text-[10px]">Avg: {doctorAvgConsultTime}m</span>
                   </div>
                   <DoctorDashboardView
+                    key={`split_${getClinicTenantId(activeDoctor)}`}
                     doctor={activeDoctor}
                     queue={currentQueue}
                     activeToken={activeToken}
@@ -5556,48 +5845,15 @@
           if (typeof unsubscribe === 'function') unsubscribe();
         };
       }, [effectiveSlug, doctor?.clinicSlug, doctor?.clinicId, onSyncQueue]);
-      const ensureCorePacks = (list) => {
-        const defaults = getDefaultPrescriptionPacks(doctorScopeKey);
-        if (!Array.isArray(list) || list.length === 0) return defaults;
-        try {
-          const seedFlagKey = `goyoh_rx_bodypain_seeded_${doctorScopeKey}`;
-          const alreadySeeded = localStorage.getItem(seedFlagKey);
-          const hasBodyPain = list.some(p => p && (p.id === 'body_pain' || String(p.name || '').toLowerCase().includes('body pain')));
-          if (!hasBodyPain && !alreadySeeded) {
-            const bp = defaults.find(p => p.id === 'body_pain');
-            if (bp) {
-              const gastIdx = list.findIndex(p => p && p.id === 'gastritis');
-              const upgraded = [...list];
-              if (gastIdx >= 0) upgraded.splice(gastIdx + 1, 0, bp);
-              else upgraded.push(bp);
-              localStorage.setItem(seedFlagKey, '1');
-              localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(upgraded));
-              return upgraded;
-            }
-          }
-          if (hasBodyPain && !alreadySeeded) {
-            localStorage.setItem(seedFlagKey, '1');
-          }
-        } catch (e) {}
-        return list;
-      };
+      const activeClinicId = useMemo(() => getClinicTenantId(doctor), [doctor?.clinicId, doctor?.clinic_id, doctor?.clinicSlug, doctor?.id]);
 
-      const [doctorPacks, setDoctorPacks] = useState(() => {
-        try {
-          const saved = localStorage.getItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) return ensureCorePacks(parsed);
-          }
-        } catch (e) {}
-        return getDefaultPrescriptionPacks(doctorScopeKey);
-      });
+      const [doctorPacks, setDoctorPacks] = useState(() => loadLocalClinicRxPacks(activeClinicId, effectiveSlug || doctor?.clinicSlug, doctor?.id));
 
       const [customRx, setCustomRx] = useState('');
       const [rxMedicines, setRxMedicines] = useState([]);
       const [rxAdvice, setRxAdvice] = useState('');
       const [showInlineTweaksPanel, setShowInlineTweaksPanel] = useState(false);
-      const [selectedTemplate, setSelectedTemplate] = useState('Fever / Viral Pack');
+      const [selectedTemplate, setSelectedTemplate] = useState('');
       const [medSearchQuery, setMedSearchQuery] = useState('');
       const [medSearchFocused, setMedSearchFocused] = useState(false);
       const [recentAddedTablet, setRecentAddedTablet] = useState('');
@@ -5605,9 +5861,9 @@
       const [searchQuery, setSearchQuery] = useState('');
       const [dateFilter, setDateFilter] = useState('today'); // 'today' | '1week' | '1month'
 
-      const clinicCatalogKey = effectiveSlug || canonicalSlug(doctor?.clinicSlug) || doctorScopeKey;
+      const clinicCatalogKey = activeClinicId || effectiveSlug || doctorScopeKey;
       const [clinicMedCatalog, setClinicMedCatalog] = useState(() => loadClinicMedCatalog(clinicCatalogKey, doctor));
-      const [favoriteTablets, setFavoriteTablets] = useState(() => loadClinicFavoriteTablets(clinicCatalogKey, doctor));
+      const [favoriteTablets, setFavoriteTablets] = useState(() => loadClinicFavoriteTablets(activeClinicId, doctor));
       const [showAddPillForm, setShowAddPillForm] = useState(false);
       const [isManagingFavPills, setIsManagingFavPills] = useState(false);
       const [newPillLabel, setNewPillLabel] = useState('');
@@ -5616,11 +5872,10 @@
       const [newPillTiming, setNewPillTiming] = useState('After Food');
       const [newPillDuration, setNewPillDuration] = useState('5 Days');
 
-      // Keep clinic catalog & favorite tablets hydrated when switching clinic or when doctor doc updates from Firestore
+      // Keep clinic catalog & favorite tablets hydrated strictly for activeClinicId
       useEffect(() => {
         setClinicMedCatalog(loadClinicMedCatalog(clinicCatalogKey, doctor));
-        setFavoriteTablets(loadClinicFavoriteTablets(clinicCatalogKey, doctor));
-      }, [clinicCatalogKey, doctor?.medicineCatalog, doctor?.favoriteTablets]);
+      }, [clinicCatalogKey, doctor?.medicineCatalog]);
 
       // Pack Modal & Notification State
       const [showPackModal, setShowPackModal] = useState(false);
@@ -5648,48 +5903,44 @@
         setCustomRx(cleanText || String(rawText || ''));
       };
 
-      // Scoped Doctor Synchronization: load and sync doctor's personal packs
+      // Strict clinic_id Database Sync: query ONLY this clinic's rx_packs & favorite_pills rows
       useEffect(() => {
-        try {
-          const saved = localStorage.getItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setDoctorPacks(ensureCorePacks(parsed));
-            } else {
-              setDoctorPacks(getDefaultPrescriptionPacks(doctorScopeKey));
-            }
-          } else {
-            setDoctorPacks(getDefaultPrescriptionPacks(doctorScopeKey));
-          }
-        } catch (e) {
-          setDoctorPacks(getDefaultPrescriptionPacks(doctorScopeKey));
+        let isCancelled = false;
+        const cSlug = effectiveSlug || canonicalSlug(doctor?.clinicSlug) || '';
+        const localPacks = loadLocalClinicRxPacks(activeClinicId, cSlug, doctor?.id);
+        const localPills = loadClinicFavoriteTablets(activeClinicId, doctor);
+        setDoctorPacks(localPacks);
+        setFavoriteTablets(localPills);
+
+        if (localPacks.length > 0) {
+          loadRxFromText(localPacks[0].medicines);
+          setSelectedTemplate(localPacks[0].name);
+        } else {
+          applyStructuredRx([], '');
+          setSelectedTemplate('Custom Prescription');
         }
 
-        fetch(`/api/doctors/${doctorScopeKey}/prescription-packs`)
-          .then(res => res.json())
-          .then(data => {
-            if (data.success && Array.isArray(data.packs) && data.packs.length > 0) {
-              const upgraded = ensureCorePacks(data.packs);
-              setDoctorPacks(upgraded);
-              try {
-                localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(upgraded));
-              } catch (e) {}
-            }
-          })
-          .catch(() => {});
-      }, [doctorScopeKey]);
+        fetchClinicRxPacksFromDb(activeClinicId, cSlug, doctor?.id).then((dbPacks) => {
+          if (!isCancelled && Array.isArray(dbPacks)) {
+            setDoctorPacks(dbPacks);
+          }
+        });
+        fetchClinicFavoritePillsFromDb(activeClinicId, cSlug).then((dbPills) => {
+          if (!isCancelled && Array.isArray(dbPills)) {
+            setFavoriteTablets(dbPills);
+          }
+        });
 
-      // Listen for prescription pack updates from Dr. Settings modal
+        return () => { isCancelled = true; };
+      }, [activeClinicId]);
+
+      // Listen for prescription pack updates scoped strictly to this clinic_id
       useEffect(() => {
-        const handlePacksUpdated = () => {
-          try {
-            const saved = localStorage.getItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`);
-            if (saved) {
-              const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed) && parsed.length > 0) setDoctorPacks(ensureCorePacks(parsed));
-            }
-          } catch(e) {}
+        const handlePacksUpdated = (ev) => {
+          const evCid = ev?.detail?.clinicId;
+          if (evCid && evCid !== activeClinicId) return;
+          const nextPacks = loadLocalClinicRxPacks(activeClinicId, effectiveSlug || doctor?.clinicSlug, doctor?.id);
+          setDoctorPacks(nextPacks);
         };
         window.addEventListener('rx-packs-updated', handlePacksUpdated);
         window.addEventListener('storage', handlePacksUpdated);
@@ -5697,15 +5948,7 @@
           window.removeEventListener('rx-packs-updated', handlePacksUpdated);
           window.removeEventListener('storage', handlePacksUpdated);
         };
-      }, [doctorScopeKey]);
-
-      // Auto-set template notes from doctor's own first pack if customRx is empty
-      useEffect(() => {
-        if (!customRx && doctorPacks.length > 0) {
-          loadRxFromText(doctorPacks[0].medicines);
-          setSelectedTemplate(doctorPacks[0].name);
-        }
-      }, [doctorScopeKey]);
+      }, [activeClinicId, effectiveSlug, doctor?.clinicSlug, doctor?.id]);
 
       // Queue Panel Tab: 'all' | 'waiting' | 'completed'
       const [queueTab, setQueueTab] = useState('all');
@@ -5945,14 +6188,18 @@
         const durStr = (newPillDuration || '5 Days').trim();
         const fullLine = `${medBase} — ${dosageStr}${timingStr ? ` (${timingStr})` : ''}${durStr ? ` x ${durStr}` : ''}`;
         const entry = {
-          id: `fav_${Date.now()}`,
+          id: `fav_${sanitizeTenantKeyPart(activeClinicId)}_${Date.now()}`,
+          clinic_id: activeClinicId,
+          clinicSlug: effectiveSlug || doctor?.clinicSlug || '',
           label: label || rawMed.replace(/^(tab|cap|syp|inj|gel)\s+/i, '').trim(),
           medLine: fullLine,
-          isCustom: true
+          sortOrder: favoriteTablets.length + 1,
+          isCustom: true,
+          createdAt: new Date().toISOString()
         };
         const updated = [...favoriteTablets, entry];
         setFavoriteTablets(updated);
-        saveClinicFavoriteTablets(clinicCatalogKey, updated, effectiveSlug || doctor?.clinicSlug);
+        saveClinicFavoriteTablets(activeClinicId, updated, effectiveSlug || doctor?.clinicSlug);
         setNewPillLabel('');
         setNewPillMedName('');
         setShowAddPillForm(false);
@@ -5963,14 +6210,14 @@
       const handleDeleteFavoritePill = (pillId, e) => {
         if (e) e.stopPropagation();
         const updated = favoriteTablets.filter(p => p.id !== pillId);
-        const nextList = updated.length > 0 ? updated : DEFAULT_FAVORITE_TABLETS;
-        setFavoriteTablets(nextList);
-        saveClinicFavoriteTablets(clinicCatalogKey, nextList, effectiveSlug || doctor?.clinicSlug);
+        setFavoriteTablets(updated);
+        deleteClinicFavoritePill(activeClinicId, pillId, updated, effectiveSlug || doctor?.clinicSlug);
       };
 
       const handleResetFavoritePills = () => {
-        setFavoriteTablets(DEFAULT_FAVORITE_TABLETS);
-        saveClinicFavoriteTablets(clinicCatalogKey, DEFAULT_FAVORITE_TABLETS, effectiveSlug || doctor?.clinicSlug);
+        const starterPills = buildStarterFavoritePillsForClinic(activeClinicId, effectiveSlug || doctor?.clinicSlug || '');
+        setFavoriteTablets(starterPills);
+        saveClinicFavoriteTablets(activeClinicId, starterPills, effectiveSlug || doctor?.clinicSlug);
         setIsManagingFavPills(false);
       };
 
@@ -6122,13 +6369,10 @@
 
       const handleDeletePack = (packId, packName, e) => {
         e.stopPropagation();
-        if (!window.confirm(`Delete prescription pack "${packName}" from ${formatDoctorName(doctor.doctorName)}'s profile?`)) return;
+        if (!window.confirm(`Delete prescription pack "${packName}" from ${formatDoctorName(doctor.doctorName)}'s clinic templates?`)) return;
         const updated = doctorPacks.filter(p => p.id !== packId);
         setDoctorPacks(updated);
-        try {
-          localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(updated));
-        } catch (err) {}
-        fetch(`/api/doctors/${doctorScopeKey}/prescription-packs/${packId}`, { method: 'DELETE' }).catch(() => {});
+        deleteClinicRxPack(activeClinicId, packId, updated, effectiveSlug || doctor?.clinicSlug);
         if (selectedTemplate === packName) {
           const nextPack = updated[0];
           if (nextPack) {
@@ -6138,7 +6382,7 @@
             setSelectedTemplate('Custom Prescription');
           }
         }
-        setPackToast(`Pack "${packName}" deleted.`);
+        setPackToast(`Pack "${packName}" deleted from ${formatDoctorName(doctor.doctorName)}'s Packs.`);
         setTimeout(() => setPackToast(''), 3000);
       };
 
@@ -6147,15 +6391,18 @@
         const trimmedName = packFormName.trim();
         if (!trimmedName) return;
 
-        const packId = editingPackId || `pack_${Date.now()}`;
+        const packId = editingPackId || `pack_${sanitizeTenantKeyPart(activeClinicId)}_${Date.now()}`;
         const packEntry = {
           id: packId,
+          clinic_id: activeClinicId,
+          clinicSlug: effectiveSlug || doctor?.clinicSlug || '',
           name: trimmedName,
           tag: (packFormTag.trim() || trimmedName.slice(0, 10)).toUpperCase(),
           color: packFormColor || 'teal',
           medicines: packFormMedicines.trim(),
+          sortOrder: editingPackId ? (doctorPacks.find(p => p.id === editingPackId)?.sortOrder || 1) : (doctorPacks.length + 1),
           isCustom: true,
-          doctorId: doctorScopeKey,
+          doctorId: doctor?.id || doctorScopeKey,
           doctorName: formatDoctorName(doctor.doctorName),
           updatedAt: new Date().toISOString()
         };
@@ -6176,18 +6423,10 @@
         setDoctorPacks(updated);
         setSelectedTemplate(packEntry.name);
         loadRxFromText(packEntry.medicines);
-        try {
-          localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(updated));
-        } catch (err) {}
-
-        fetch(`/api/doctors/${doctorScopeKey}/prescription-packs`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pack: packEntry })
-        }).catch(() => {});
+        upsertClinicRxPack(activeClinicId, effectiveSlug || doctor?.clinicSlug, packEntry, updated);
 
         setShowPackModal(false);
-        setPackToast(`Prescription pack "${packEntry.name}" saved to ${formatDoctorName(doctor.doctorName)}'s profile!`);
+        setPackToast(`Prescription pack "${packEntry.name}" saved to ${formatDoctorName(doctor.doctorName)}'s Packs!`);
         setTimeout(() => setPackToast(''), 3500);
       };
 
@@ -6587,8 +6826,11 @@
                         <label className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center space-x-1.5">
                           <span>⚡ 1-Click Clinical Rx Templates</span>
                         </label>
-                        <span className="text-[10px] bg-teal-500/10 text-teal-300 border border-teal-500/30 px-2 py-0.5 rounded-full font-bold">
-                          🩺 {formatDoctorName(doctor.doctorName)} ({doctorPacks.length})
+                        <span
+                          data-testid="doctor-packs-badge"
+                          className="text-[10px] bg-teal-500/10 text-teal-300 border border-teal-500/30 px-2.5 py-0.5 rounded-full font-bold"
+                        >
+                          🩺 {formatDoctorName(doctor.doctorName)}'s Packs ({doctorPacks.length})
                         </span>
                       </div>
                       <div className="flex items-center space-x-2">
@@ -8898,17 +9140,10 @@
         }, 2000);
       };
 
-      // Prescription Packs State (Scoped to Doctor)
-      const [packs, setPacks] = React.useState(() => {
-        try {
-          const saved = localStorage.getItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-          }
-        } catch(e) {}
-        return getDefaultPrescriptionPacks(doctorScopeKey);
-      });
+      const activeClinicId = React.useMemo(() => getClinicTenantId(doctor), [doctor]);
+
+      // Prescription Packs State (Strictly Scoped to clinic_id)
+      const [packs, setPacks] = React.useState(() => loadLocalClinicRxPacks(activeClinicId, lockedSlug, doctor?.id));
 
       const [isEditingPack, setIsEditingPack] = React.useState(false);
       const [editingPackId, setEditingPackId] = React.useState(null);
@@ -8918,20 +9153,17 @@
       const [packFormMedicines, setPackFormMedicines] = React.useState('');
       const [packFeedback, setPackFeedback] = React.useState('');
 
-      // Fetch latest packs from backend on mount
+      // Fetch latest rx_packs strictly scoped by activeClinicId on mount
       React.useEffect(() => {
-        fetch(`/api/doctors/${doctorScopeKey}/prescription-packs`)
-          .then(res => res.json())
-          .then(data => {
-            if (data.success && Array.isArray(data.packs) && data.packs.length > 0) {
-              setPacks(data.packs);
-              try {
-                localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(data.packs));
-              } catch(e) {}
-            }
-          })
-          .catch(() => {});
-      }, [doctorScopeKey]);
+        let cancelled = false;
+        setPacks(loadLocalClinicRxPacks(activeClinicId, lockedSlug, doctor?.id));
+        fetchClinicRxPacksFromDb(activeClinicId, lockedSlug, doctor?.id).then((dbPacks) => {
+          if (!cancelled && Array.isArray(dbPacks)) {
+            setPacks(dbPacks);
+          }
+        });
+        return () => { cancelled = true; };
+      }, [activeClinicId, lockedSlug, doctor?.id]);
 
       const handleOpenCreatePack = () => {
         setEditingPackId(null);
@@ -8957,13 +9189,17 @@
         if (!trimmedName) return;
 
         const packObj = {
-          id: editingPackId || `pack_${Date.now()}`,
+          id: editingPackId || `pack_${sanitizeTenantKeyPart(activeClinicId)}_${Date.now()}`,
+          clinic_id: activeClinicId,
+          clinicSlug: lockedSlug || '',
           name: trimmedName,
           tag: (packFormTag || 'RX PROTOCOL').trim().toUpperCase(),
           color: packFormColor || 'amber',
           medicines: (packFormMedicines || '').trim(),
+          sortOrder: editingPackId ? (packs.find(p => p.id === editingPackId)?.sortOrder || 1) : (packs.length + 1),
           isCustom: true,
-          doctorId: doctorScopeKey
+          doctorId: doctor?.id || doctorScopeKey,
+          doctorName: formatDoctorName(doctor?.doctorName)
         };
 
         let updatedList;
@@ -8974,39 +9210,21 @@
         }
 
         setPacks(updatedList);
-        try {
-          localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(updatedList));
-          window.dispatchEvent(new CustomEvent('rx-packs-updated', { detail: { doctorKey: doctorScopeKey } }));
-          window.dispatchEvent(new Event('storage'));
-        } catch(e) {}
-
-        fetch(`/api/doctors/${doctorScopeKey}/prescription-packs`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(packObj)
-        }).catch(() => {});
+        upsertClinicRxPack(activeClinicId, lockedSlug, packObj, updatedList);
 
         setIsEditingPack(false);
         setEditingPackId(null);
-        setPackFeedback(editingPackId ? 'Prescription pack updated successfully!' : 'New prescription pack added!');
+        setPackFeedback(editingPackId ? 'Prescription pack updated for this clinic!' : 'New clinic prescription pack added!');
         setTimeout(() => setPackFeedback(''), 3000);
       };
 
       const handleDeletePack = (packId) => {
-        if (!window.confirm('Delete this prescription pack from your profile?')) return;
+        if (!window.confirm('Delete this prescription pack from your clinic templates?')) return;
         const updatedList = packs.filter(p => p.id !== packId);
         setPacks(updatedList);
-        try {
-          localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(updatedList));
-          window.dispatchEvent(new CustomEvent('rx-packs-updated', { detail: { doctorKey: doctorScopeKey } }));
-          window.dispatchEvent(new Event('storage'));
-        } catch(e) {}
+        deleteClinicRxPack(activeClinicId, packId, updatedList, lockedSlug);
 
-        fetch(`/api/doctors/${doctorScopeKey}/prescription-packs/${packId}`, {
-          method: 'DELETE'
-        }).catch(() => {});
-
-        setPackFeedback('Prescription pack removed.');
+        setPackFeedback('Prescription pack removed from this clinic.');
         setTimeout(() => setPackFeedback(''), 3000);
       };
 
@@ -9283,7 +9501,9 @@
                       <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center space-x-1.5">
                         <span>⚡ 1-Click Clinical Rx Templates</span>
                       </h4>
-                      <p className="text-[11px] text-slate-400 mt-0.5">Scoped specifically to <span className="text-teal-300 font-semibold">{formatDoctorName(doctor?.doctorName)}</span></p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Private to <span className="text-teal-300 font-semibold">{formatDoctorName(doctor?.doctorName)}'s Packs ({packs.length})</span> • Clinic ID: <span className="font-mono text-slate-300">{activeClinicId}</span>
+                      </p>
                     </div>
 
                     {!isEditingPack && (
@@ -10296,6 +10516,7 @@
           status: 'ACTIVE'
         };
 
+        const planDetails = getTrialPlanDetails(newClinicData.subscriptionPlan, newClinicData.doctorSeats);
         const created = onOnboardClinic(newClinicData);
         setIsSubmitting(false);
         setShowOnboardModal(false);
@@ -10307,8 +10528,8 @@
           email: newClinicData.email,
           password: finalPassword,
           slug: created?.slug || previewSlug,
-          doctorSeats: planDetails.doctorSeats,
-          subscriptionPlan: planDetails.plan
+          doctorSeats: created?.doctorSeats || planDetails.doctorSeats,
+          subscriptionPlan: created?.subscriptionPlan || planDetails.plan
         });
 
         setClinicName('');
