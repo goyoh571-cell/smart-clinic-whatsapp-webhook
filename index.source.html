@@ -1715,13 +1715,12 @@
     }
 
     const DEFAULT_FAVORITE_TABLETS = [
-      { id: 'fav_dolo650', label: 'Dolo 650', medLine: 'Tab Dolo 650 — 1 tab TDS (After Food) x 3 Days' },
+      { id: 'fav_dolo650', label: 'Dolo 650', medLine: 'Tab Dolo 650 mg — 1 tab TDS (After Food) x 3 Days' },
       { id: 'fav_azithral500', label: 'Azithral 500', medLine: 'Tab Azithral 500 mg — 1 tab OD (After Food) x 3 Days' },
       { id: 'fav_augmentin625', label: 'Augmentin 625', medLine: 'Tab Augmentin 625 mg — 1 tab BD (After Food) x 5 Days' },
       { id: 'fav_pand', label: 'Pan-D', medLine: 'Cap Pan-D — 1 cap OD (Before Breakfast) x 5 Days' },
       { id: 'fav_montairlc', label: 'Montair LC', medLine: 'Tab Montair LC — 1 tab HS (At Bedtime) x 5 Days' },
       { id: 'fav_rantac150', label: 'Rantac 150', medLine: 'Tab Rantac 150 mg — 1 tab BD (Before Food) x 5 Days' },
-      { id: 'fav_cetirizine10', label: 'Cetirizine 10mg', medLine: 'Tab Cetirizine 10 mg — 1 tab HS (At Bedtime) x 5 Days' },
       { id: 'fav_zerodolsp', label: 'Zerodol-SP', medLine: 'Tab Zerodol-SP — 1 tab BD (After Food) x 3 Days' }
     ];
 
@@ -1810,11 +1809,30 @@
     function appendMedicineLineToRxText(currentText, rawMedLine) {
       const cleanNewMed = stripLeadingNumbering(rawMedLine);
       if (!cleanNewMed) return String(currentText || '');
-      const { medLines, adviceText } = splitRxMedicinesAndAdvice(currentText);
-      const numberedExisting = medLines.map((line, i) => `${i + 1}. ${stripLeadingNumbering(line)}`);
-      const nextNum = numberedExisting.length + 1;
-      const medBlock = [...numberedExisting, `${nextNum}. ${cleanNewMed}`].join('\n');
-      return adviceText ? `${medBlock}\n\n${adviceText}` : medBlock;
+      const raw = String(currentText || '');
+      if (!raw.trim()) return `1. ${cleanNewMed}`;
+
+      // Split at Advice: block if present so medicine lines stay grouped together cleanly
+      const adviceMatch = raw.match(/(?:\r?\n)\s*(?:clinical\s+)?advice\s*:/i);
+      const splitIdx = adviceMatch ? adviceMatch.index : -1;
+      const beforeAdvice = (splitIdx >= 0 ? raw.slice(0, splitIdx) : raw).replace(/\s+$/, '');
+      const afterAdvice = splitIdx >= 0 ? raw.slice(splitIdx).replace(/^\s+/, '') : '';
+
+      const medLines = beforeAdvice.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      let maxNum = 0;
+      medLines.forEach((l) => {
+        const m = l.match(/^(\d+)[\.\)]/);
+        if (m && m[1]) {
+          const val = parseInt(m[1], 10);
+          if (val > maxNum) maxNum = val;
+        }
+      });
+      const nextNum = Math.max(maxNum, medLines.length) + 1;
+      const appended = beforeAdvice
+        ? `${beforeAdvice}\n${nextNum}. ${cleanNewMed}`
+        : `${nextNum}. ${cleanNewMed}`;
+
+      return afterAdvice ? `${appended}\n\n${afterAdvice}` : appended;
     }
 
     function appendTemplateToRxText(currentText, templateText) {
@@ -6590,66 +6608,77 @@
                       </div>
                     </div>
 
-                    {/* Template Pack Chips */}
-                    <div className="flex flex-wrap gap-1.5 sm:gap-2">
+                    {/* 4-Card Template Grid */}
+                    <div className="flex overflow-x-auto pb-1.5 gap-2 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:overflow-visible">
                       {doctorPacks.map((pack) => {
                         const isSelected = selectedTemplate === pack.name;
                         const colorScheme = getPackColorScheme(pack.color);
-                        const chipLabel = getShortPackChipLabel(pack.name);
                         return (
                           <div
                             key={pack.id}
                             data-testid={`diagnosis-pack-${pack.id}`}
                             onClick={() => handleSelectPack(pack)}
-                            className={`px-3 py-1.5 rounded-xl border text-left transition relative group cursor-pointer inline-flex items-center space-x-1.5 select-none active:scale-95 ${
+                            className={`flex-shrink-0 min-w-[140px] sm:min-w-0 p-2 sm:p-2.5 rounded-xl border text-left transition relative group cursor-pointer flex flex-col justify-between ${
                               isSelected
                                 ? `${colorScheme.activeBg} ${colorScheme.activeBorder} ring-2 ${colorScheme.ring}`
-                                : `${colorScheme.idleBg} ${colorScheme.idleBorder} hover:border-slate-500`
+                                : `${colorScheme.idleBg} ${colorScheme.idleBorder} hover:border-slate-600`
                             }`}
                             title={`${pack.name} (Click to load cleanly)`}
                           >
-                            <span className="text-xs sm:text-sm leading-none">{getPackEmoji(pack.name)}</span>
-                            <span className={`font-bold text-xs sm:text-sm whitespace-nowrap ${colorScheme.text}`}>
-                              {chipLabel}
-                            </span>
-                            {isSelected && (
-                              <span className="text-[10px] text-teal-300 font-black">✓</span>
-                            )}
-                            <span className="inline-flex items-center space-x-0.5 ml-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition">
-                              <button
-                                type="button"
-                                onClick={(e) => handleAppendPack(pack, e)}
-                                className="px-1 py-0.5 hover:bg-teal-600/40 text-teal-300 hover:text-white rounded transition text-[10px] font-bold"
-                                title={`Append ${pack.name} lines cleanly without overwriting`}
-                              >
-                                +
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => handleOpenEditPack(pack, e)}
-                                className="p-0.5 hover:bg-slate-700/80 text-slate-300 hover:text-white rounded transition text-[10px]"
-                                title={`Edit ${pack.name}`}
-                              >
-                                ✏️
-                              </button>
-                              {pack.isCustom && (
+                            <div>
+                              <div className="flex items-center justify-between gap-1 mb-1">
+                                <span className={`font-bold text-xs sm:text-sm truncate ${colorScheme.text}`}>
+                                  {getPackEmoji(pack.name)} {pack.name}
+                                </span>
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-semibold shrink-0 ${colorScheme.tagBg} ${colorScheme.tagText}`}>
+                                  {pack.tag || 'Rx'}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-400 line-clamp-1 leading-tight">
+                                {pack.medicines.split('\n')[0] || 'Custom prescription & advice'}
+                              </p>
+                            </div>
+
+                            <div className="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px]">
+                              <span className={isSelected ? 'text-teal-300 font-bold' : 'text-slate-500'}>
+                                {isSelected ? '✓ Active Template' : 'Click to Apply'}
+                              </span>
+                              <div className="flex items-center space-x-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition">
                                 <button
                                   type="button"
-                                  onClick={(e) => handleDeletePack(pack.id, pack.name, e)}
-                                  className="p-0.5 hover:bg-rose-900/50 text-slate-400 hover:text-rose-400 rounded transition text-[10px]"
-                                  title={`Delete ${pack.name}`}
+                                  onClick={(e) => handleAppendPack(pack, e)}
+                                  className="px-1 hover:bg-teal-600/40 text-teal-300 hover:text-white rounded transition font-bold"
+                                  title={`Append ${pack.name} lines cleanly without overwriting`}
                                 >
-                                  🗑️
+                                  +
                                 </button>
-                              )}
-                            </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleOpenEditPack(pack, e)}
+                                  className="p-0.5 hover:bg-slate-700/80 text-slate-300 hover:text-white rounded transition"
+                                  title={`Edit ${pack.name}`}
+                                >
+                                  ✏️
+                                </button>
+                                {pack.isCustom && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleDeletePack(pack.id, pack.name, e)}
+                                    className="p-0.5 hover:bg-rose-900/50 text-slate-400 hover:text-rose-400 rounded transition"
+                                    title={`Delete ${pack.name}`}
+                                  >
+                                    🗑️
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </div>
                         );
                       })}
                     </div>
                   </div>
 
-                  {/* 2. QUICK-ADD FAVORITE TABLETS (Right below Templates, right above Prescription / Advice textarea) */}
+                  {/* 2. QUICK-ADD FAVORITE TABLETS (Horizontal Bar directly below template cards & above Prescription / Advice label) */}
                   <div className="mt-4 pt-3 border-t border-slate-800/80">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center space-x-2">
@@ -6680,20 +6709,20 @@
 
                     <div
                       data-testid="quick-add-favorite-tablets"
-                      className="flex flex-wrap items-center gap-1.5"
+                      className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible"
                     >
                       {favoriteTablets.map((pill) => (
-                        <div key={pill.id} className="inline-flex items-center">
+                        <div key={pill.id} className="inline-flex items-center flex-shrink-0">
                           <button
                             type="button"
                             onClick={() => handleAppendFavoritePill(pill)}
                             title={`Append: ${pill.medLine}`}
-                            className={`px-2.5 py-1.5 rounded-xl border bg-slate-950/90 hover:bg-slate-800 border-slate-700/90 hover:border-teal-400 text-slate-200 hover:text-white text-xs font-bold transition cursor-pointer inline-flex items-center space-x-1 active:scale-95 ${
+                            className={`px-2.5 py-1.5 rounded-xl border bg-slate-950/90 hover:bg-slate-800 border-slate-700/90 hover:border-teal-400 text-slate-200 hover:text-white text-xs font-bold transition cursor-pointer inline-flex items-center space-x-1 active:scale-95 whitespace-nowrap ${
                               isManagingFavPills ? 'rounded-r-none border-r-0' : ''
                             }`}
                           >
                             <span className="text-teal-400 font-black">+</span>
-                            <span className="whitespace-nowrap">{pill.label}</span>
+                            <span>{pill.label}</span>
                           </button>
                           {isManagingFavPills && (
                             <button
@@ -6712,10 +6741,10 @@
                         type="button"
                         data-testid="add-favorite-pill-btn"
                         onClick={() => setShowAddPillForm(v => !v)}
-                        className="px-2.5 py-1.5 rounded-xl border border-dashed border-teal-500/50 hover:border-teal-400 bg-teal-500/10 hover:bg-teal-500/20 text-teal-300 hover:text-white text-xs font-extrabold transition cursor-pointer inline-flex items-center space-x-1 active:scale-95"
+                        className="flex-shrink-0 px-2.5 py-1.5 rounded-xl border border-dashed border-teal-500/50 hover:border-teal-400 bg-teal-500/10 hover:bg-teal-500/20 text-teal-300 hover:text-white text-xs font-extrabold transition cursor-pointer inline-flex items-center space-x-1 active:scale-95 whitespace-nowrap"
                         title="Add a custom favorite tablet pill for this clinic"
                       >
-                        <span>+ Add Pill</span>
+                        <span>+ Add Custom Pill</span>
                       </button>
 
                       {isManagingFavPills && (
