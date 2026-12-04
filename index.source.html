@@ -1516,16 +1516,16 @@
           name: 'Fever / Viral Pack',
           tag: 'PCM + CET',
           color: 'amber',
-          medicines: `1. Tab Paracetamol 650 mg — 1 tab TDS (After Food) x 3 Days\n2. Tab Levocetirizine 5 mg — 1 tab HS (At Bedtime) x 3 Days\n3. Tab Vitamin C 500 mg — 1 tab OD x 5 Days\n4. Electral / ORS Solution — 1 sachet in 1 Litre water, sip throughout day\n\nAdvice:\n• Adequate rest and hydration (minimum 2.5 - 3 Litres water)\n• Soft, non-spicy diet\n• Temperature monitoring every 6 hours. SOS if fever > 101°F`,
+          medicines: `1. Tab Paracetamol 650 mg — 1-1-1 (After Food) x 3 Days\n2. Tab Levocetirizine 5 mg — 0-0-1 (At Bedtime) x 3 Days\n3. Tab Vitamin C 500 mg — 1-0-0 (After Food) x 5 Days\n4. Electral / ORS Solution — SOS (Sip in 1 Litre water) x 3 Days\n\nAdvice:\n• Adequate rest and hydration (minimum 2.5 - 3 Litres water)\n• Soft, non-spicy diet\n• Temperature monitoring every 6 hours. SOS if fever > 101°F`,
           isCustom: false,
           doctorId: doctorKey
         },
         {
           id: 'cold_cough',
           name: 'Cold & Cough Pack',
-          tag: 'ANTI-COLD + SYP',
+          tag: 'ANTI-COLD',
           color: 'sky',
-          medicines: `1. Tab Montelukast 10mg + Levocetirizine 5mg — 1 tab HS x 5 Days\n2. Syp Dextromethorphan + Chlorpheniramine — 2 tsp TDS x 5 Days\n3. Tab Paracetamol 650 mg — 1 tab SOS (For headache or body ache)\n4. Karvol Plus Steam Inhalation — 2 times daily for 5 mins\n\nAdvice:\n• Warm saline gargles twice daily\n• Avoid chilled drinks, ice creams, and cold foods\n• Keep chest warm and avoid direct exposure to AC airflow`,
+          medicines: `1. Tab Montair-LC — 0-0-1 (At Bedtime) x 5 Days\n2. Syp Dextromethorphan + CPM — 1-1-1 (2 tsp After Food) x 5 Days\n3. Tab Paracetamol 650 mg — SOS (For headache or body ache) x 3 Days\n4. Cap Karvol Plus Steam — 1-0-1 (Inhalation 5 mins) x 3 Days\n\nAdvice:\n• Warm saline gargles twice daily\n• Avoid chilled drinks, ice creams, and cold foods\n• Keep chest warm and avoid direct exposure to AC airflow`,
           isCustom: false,
           doctorId: doctorKey
         },
@@ -1534,7 +1534,16 @@
           name: 'Gastritis / Acidity Pack',
           tag: 'PPI + GEL',
           color: 'emerald',
-          medicines: `1. Cap Pantoprazole 40 mg — 1 cap OD (30 mins before breakfast) x 7 Days\n2. Tab Domperidone 10 mg — 1 tab BD (Before Food) x 5 Days\n3. Syp Sucralfate + Oxetacaine — 2 tsp TDS (1 hour after meals) x 5 Days\n\nAdvice:\n• Avoid spicy, oily, deep-fried food and citrus juices\n• Limit tea/coffee to max 1 small cup/day\n• Eat smaller, frequent meals; avoid lying down immediately after eating`,
+          medicines: `1. Cap Pantoprazole 40 mg — 1-0-0 (Before Breakfast) x 7 Days\n2. Tab Domperidone 10 mg — 1-0-1 (Before Food) x 5 Days\n3. Syp Sucralfate + Oxetacaine — 1-1-1 (2 tsp After Meals) x 5 Days\n\nAdvice:\n• Avoid spicy, oily, deep-fried food and citrus juices\n• Limit tea/coffee to max 1 small cup/day\n• Eat smaller, frequent meals; avoid lying down immediately after eating`,
+          isCustom: false,
+          doctorId: doctorKey
+        },
+        {
+          id: 'body_pain',
+          name: 'Body Pain Pack',
+          tag: 'ACECLO + PCM',
+          color: 'rose',
+          medicines: `1. Tab Zerodol-SP — 1-0-1 (After Food) x 3 Days\n2. Cap Pan-D — 1-0-0 (Before Breakfast) x 3 Days\n3. Tab Thiocolchicoside 4 mg — 0-0-1 (At Bedtime) x 3 Days\n4. Diclofenac Gel — 1-0-1 (Apply Gently) x 5 Days\n\nAdvice:\n• Warm fomentation on painful area twice daily\n• Adequate rest and avoid heavy lifting for 3-5 days`,
           isCustom: false,
           doctorId: doctorKey
         },
@@ -1543,11 +1552,312 @@
           name: 'Hypertension Protocol',
           tag: 'TELMI 40',
           color: 'blue',
-          medicines: `1. Tab Telmisartan 40 mg — 1 tab OD (Morning after breakfast) x 30 Days\n2. Tab Amlodipine 5 mg — 1 tab OD (Night) x 30 Days [If SBP > 150 mmHg]\n\nAdvice:\n• Strict low-salt diet (< 2 grams table salt per day, avoid papads & pickles)\n• 30-minute brisk walk 5 days/week\n• Maintain daily BP log (Morning & Evening)\n• Review in clinic after 14 days with BP chart`,
+          medicines: `1. Tab Telmisartan 40 mg — 1-0-0 (Morning After Breakfast) x 30 Days\n2. Tab Amlodipine 5 mg — 0-0-1 (Night) x 30 Days\n\nAdvice:\n• Strict low-salt diet (< 2 grams table salt per day, avoid papads & pickles)\n• 30-minute brisk walk 5 days/week\n• Maintain daily BP log (Morning & Evening)\n• Review in clinic after 14 days with BP chart`,
           isCustom: false,
           doctorId: doctorKey
         }
       ];
+    }
+
+    const RX_FREQUENCY_OPTIONS = ['1-0-1', '1-0-0', '0-0-1', '1-1-1', 'SOS'];
+    const RX_DURATION_OPTIONS = ['3d', '5d', '7d'];
+    const RX_TIMING_OPTIONS = ['After Food', 'Before Food', 'Before Breakfast', 'At Bedtime'];
+
+    const COMMON_INDIAN_GP_TABLETS = [
+      { key: 'tab dolo 650', name: 'Tab Dolo 650', salt: 'Paracetamol 650mg', freq: '1-1-1', duration: '3d', timing: 'After Food', seedRank: 100 },
+      { key: 'cap pan d', name: 'Cap Pan-D', salt: 'Pantoprazole 40mg + Domperidone', freq: '1-0-0', duration: '5d', timing: 'Before Breakfast', seedRank: 95 },
+      { key: 'tab augmentin 625 duo', name: 'Tab Augmentin 625 Duo', salt: 'Amoxicillin 500mg + Clavulanic Acid 125mg', freq: '1-0-1', duration: '5d', timing: 'After Food', seedRank: 90 },
+      { key: 'tab montair lc', name: 'Tab Montair-LC', salt: 'Montelukast 10mg + Levocetirizine 5mg', freq: '0-0-1', duration: '5d', timing: 'At Bedtime', seedRank: 85 },
+      { key: 'tab azithral 500', name: 'Tab Azithral 500', salt: 'Azithromycin 500mg', freq: '1-0-0', duration: '3d', timing: 'After Food', seedRank: 80 },
+      { key: 'tab zerodol sp', name: 'Tab Zerodol-SP', salt: 'Aceclofenac + Paracetamol + Serratiopeptidase', freq: '1-0-1', duration: '3d', timing: 'After Food', seedRank: 75 },
+      { key: 'tab combiflam', name: 'Tab Combiflam', salt: 'Ibuprofen 400mg + Paracetamol 325mg', freq: '1-0-1', duration: '3d', timing: 'After Food', seedRank: 70 },
+      { key: 'tab allegra 120', name: 'Tab Allegra 120', salt: 'Fexofenadine 120mg', freq: '0-0-1', duration: '5d', timing: 'After Food', seedRank: 65 },
+      { key: 'tab shelcal 500', name: 'Tab Shelcal 500', salt: 'Calcium 500mg + Vitamin D3', freq: '1-0-0', duration: '7d', timing: 'After Food', seedRank: 60 },
+      { key: 'cap becosules', name: 'Cap Becosules', salt: 'Vitamin B-Complex + Vitamin C', freq: '1-0-0', duration: '7d', timing: 'After Food', seedRank: 55 },
+      { key: 'tab taxim o 200', name: 'Tab Taxim-O 200', salt: 'Cefixime 200mg', freq: '1-0-1', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab calpol 650', name: 'Tab Calpol 650', salt: 'Paracetamol 650mg', freq: '1-1-1', duration: '3d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab pan 40', name: 'Tab Pan 40', salt: 'Pantoprazole 40mg', freq: '1-0-0', duration: '7d', timing: 'Before Breakfast', seedRank: 0 },
+      { key: 'tab ondem 4', name: 'Tab Ondem 4', salt: 'Ondansetron 4mg', freq: 'SOS', duration: '3d', timing: 'Before Food', seedRank: 0 },
+      { key: 'tab metrogyl 400', name: 'Tab Metrogyl 400', salt: 'Metronidazole 400mg', freq: '1-1-1', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab ciplox 500', name: 'Tab Ciplox 500', salt: 'Ciprofloxacin 500mg', freq: '1-0-1', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab monocef o 200', name: 'Tab Monocef-O 200', salt: 'Cefpodoxime 200mg', freq: '1-0-1', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab zerodol p', name: 'Tab Zerodol-P', salt: 'Aceclofenac 100mg + Paracetamol 325mg', freq: '1-0-1', duration: '3d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab meftal spas', name: 'Tab Meftal-Spas', salt: 'Mefenamic Acid 250mg + Dicyclomine 10mg', freq: 'SOS', duration: '3d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab cyclopam', name: 'Tab Cyclopam', salt: 'Dicyclomine 20mg + Paracetamol 500mg', freq: 'SOS', duration: '3d', timing: 'After Food', seedRank: 0 },
+      { key: 'syp ascoril d plus', name: 'Syp Ascoril D Plus', salt: 'Dextromethorphan + Phenylephrine + CPM', freq: '1-1-1', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'syp grilinctus', name: 'Syp Grilinctus', salt: 'Dextromethorphan + Chlorpheniramine', freq: '1-1-1', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab domstal 10', name: 'Tab Domstal 10', salt: 'Domperidone 10mg', freq: '1-0-1', duration: '5d', timing: 'Before Food', seedRank: 0 },
+      { key: 'tab levocet 5', name: 'Tab Levocet 5', salt: 'Levocetirizine 5mg', freq: '0-0-1', duration: '5d', timing: 'At Bedtime', seedRank: 0 },
+      { key: 'tab rantac 150', name: 'Tab Rantac 150', salt: 'Ranitidine 150mg', freq: '1-0-1', duration: '5d', timing: 'Before Food', seedRank: 0 },
+      { key: 'tab limcee 500', name: 'Tab Limcee 500', salt: 'Vitamin C 500mg', freq: '1-0-0', duration: '5d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab neurobion forte', name: 'Tab Neurobion Forte', salt: 'Vitamin B1 + B6 + B12', freq: '1-0-0', duration: '7d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab telma 40', name: 'Tab Telma 40', salt: 'Telmisartan 40mg', freq: '1-0-0', duration: '7d', timing: 'After Food', seedRank: 0 },
+      { key: 'tab glycomet gp 1', name: 'Tab Glycomet-GP 1', salt: 'Glimepiride 1mg + Metformin 500mg', freq: '1-0-0', duration: '7d', timing: 'Before Breakfast', seedRank: 0 },
+      { key: 'tab wikoryl', name: 'Tab Wikoryl', salt: 'Paracetamol + Phenylephrine + CPM', freq: '1-0-1', duration: '3d', timing: 'After Food', seedRank: 0 }
+    ];
+
+    function normalizeMedKey(name) {
+      return String(name || '')
+        .toLowerCase()
+        .replace(/(\d+)\s*(mg|mcg|gm|g|ml)\b/gi, '$1$2')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    }
+
+    function getShortPackChipLabel(packName) {
+      const n = String(packName || '').trim();
+      const low = n.toLowerCase();
+      if (low.includes('fever') && low.includes('viral')) return 'Fever';
+      if (low === 'cold & cough pack' || low.startsWith('cold & cough')) return 'Cold & Cough';
+      if (low.includes('gastritis') && low.includes('acidity')) return 'Gastritis';
+      if (low === 'body pain pack') return 'Body Pain';
+      if (low === 'hypertension protocol') return 'Hypertension';
+      return n.replace(/\s+pack$/i, '').trim() || n;
+    }
+
+    function parseFreqToPill(sigRaw) {
+      const s = String(sigRaw || '');
+      const patMatch = s.match(/\b(1-0-1|1-0-0|0-0-1|1-1-1)\b/);
+      if (patMatch) return patMatch[1];
+      if (/\bSOS\b/i.test(s)) return 'SOS';
+      if (/\b(TDS|TID)\b/i.test(s)) return '1-1-1';
+      if (/\b(BD|BID)\b/i.test(s)) return '1-0-1';
+      if (/\b(HS|QHS)\b/i.test(s)) return '0-0-1';
+      if (/\b(OD|QD)\b/i.test(s)) return '1-0-0';
+      return '';
+    }
+
+    function parseDurationToPill(sigRaw) {
+      const s = String(sigRaw || '');
+      const m = s.match(/(?:x|×|for)\s*(\d+)\s*(?:d|day|days)\b/i) || s.match(/\b(\d+)\s*(?:d|day|days)\b/i);
+      if (m && m[1]) return `${m[1]}d`;
+      return '';
+    }
+
+    function formatDurationForRxText(dur) {
+      const d = String(dur || '').trim().toLowerCase();
+      if (!d) return '';
+      const numMatch = d.match(/^(\d+)/);
+      if (numMatch) {
+        const n = parseInt(numMatch[1], 10);
+        return `${n} ${n === 1 ? 'Day' : 'Days'}`;
+      }
+      return d;
+    }
+
+    function parsePrescriptionText(text) {
+      const lines = String(text || '').split(/\r?\n/);
+      const meds = [];
+      const adviceLines = [];
+      let inAdvice = false;
+
+      lines.forEach((rawLine, idx) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) {
+          if (inAdvice && adviceLines.length > 0 && adviceLines[adviceLines.length - 1] !== '') {
+            adviceLines.push('');
+          }
+          return;
+        }
+        if (/^(?:clinical\s+)?advice\s*:/i.test(trimmed)) {
+          inAdvice = true;
+          const after = trimmed.replace(/^(?:clinical\s+)?advice\s*:/i, '').trim();
+          if (after) adviceLines.push(after);
+          return;
+        }
+        if (inAdvice || (/^[•\-\*]/.test(trimmed) && meds.length > 0 && !/^\d+[\.\)]/.test(trimmed))) {
+          inAdvice = true;
+          adviceLines.push(trimmed);
+          return;
+        }
+
+        const cleanLine = trimmed.replace(/^\d+[\.\)]\s*/, '');
+        const splitMatch = cleanLine.match(/^(.+?)\s*(?:—|--|\s-\s)\s*(.+)$/);
+        const namePart = splitMatch ? splitMatch[1].trim() : cleanLine;
+        const sigPart = splitMatch ? splitMatch[2].trim() : '';
+
+        const parsedFreq = parseFreqToPill(sigPart) || '1-0-1';
+        const parsedDuration = parseDurationToPill(sigPart) || (parsedFreq === 'SOS' ? '' : '3d');
+        const timingMatch = sigPart.match(/\(([^)]+)\)/);
+        const timing = timingMatch ? timingMatch[1].trim() : '';
+
+        meds.push({
+          uid: `rx_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          name: namePart,
+          freq: parsedFreq,
+          duration: parsedDuration,
+          timing: timing || 'After Food'
+        });
+      });
+
+      return {
+        medicines: meds,
+        advice: adviceLines.join('\n').trim()
+      };
+    }
+
+    function serializePrescriptionRows(meds, advice) {
+      const lines = (meds || []).map((m, idx) => {
+        const parts = [];
+        if (m.freq) parts.push(m.freq);
+        if (m.timing) parts.push(`(${m.timing})`);
+        if (m.duration) parts.push(`x ${formatDurationForRxText(m.duration)}`);
+        return parts.length > 0
+          ? `${idx + 1}. ${m.name} — ${parts.join(' ')}`
+          : `${idx + 1}. ${m.name}`;
+      });
+      const cleanAdvice = String(advice || '').trim();
+      if (cleanAdvice) {
+        if (lines.length > 0) lines.push('');
+        lines.push(`Advice:\n${cleanAdvice}`);
+      }
+      return lines.join('\n');
+    }
+
+    function getClinicMedCatalogStorageKey(clinicKey) {
+      const safe = String(clinicKey || 'default').toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+      return `goyoh_clinic_med_catalog_${safe}`;
+    }
+
+    function loadClinicMedCatalog(clinicKey, doctor) {
+      let merged = {};
+      try {
+        const raw = localStorage.getItem(getClinicMedCatalogStorageKey(clinicKey));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') merged = { ...parsed };
+        }
+      } catch (e) {}
+      if (doctor && doctor.medicineCatalog && typeof doctor.medicineCatalog === 'object') {
+        Object.keys(doctor.medicineCatalog).forEach((k) => {
+          const remote = doctor.medicineCatalog[k];
+          if (!remote || !remote.name) return;
+          const local = merged[k];
+          if (!local || (remote.count || 0) > (local.count || 0)) {
+            merged[k] = { ...(local || {}), ...remote };
+          }
+        });
+      }
+      return merged;
+    }
+
+    function saveClinicMedCatalog(clinicKey, catalogObj, clinicSlug) {
+      try {
+        localStorage.setItem(getClinicMedCatalogStorageKey(clinicKey), JSON.stringify(catalogObj || {}));
+      } catch (e) {}
+      const cleanSlug = canonicalSlug(clinicSlug) || clinicSlug;
+      if (cleanSlug) {
+        try {
+          const db = getFirebaseDb();
+          if (db && typeof db.collection === 'function') {
+            db.collection('clinics').doc(cleanSlug).set({
+              medicineCatalog: catalogObj || {},
+              medicineCatalogUpdatedAt: new Date().toISOString()
+            }, { merge: true }).catch(() => {});
+          }
+        } catch (e) {}
+      }
+    }
+
+    function computeRankedClinicTablets(liveQueue, clinicCatalog) {
+      const map = new Map();
+
+      // 1. Seed common Indian GP tablets
+      COMMON_INDIAN_GP_TABLETS.forEach((item) => {
+        const k = normalizeMedKey(item.name);
+        map.set(k, {
+          key: k,
+          name: item.name,
+          salt: item.salt || '',
+          freq: item.freq || '1-0-1',
+          duration: item.duration || '3d',
+          timing: item.timing || 'After Food',
+          seedRank: item.seedRank || 0,
+          count: 0,
+          isCustomBrand: false,
+          isClinicSaved: false,
+          lastUsedAt: 0
+        });
+      });
+
+      // 2. Overlay clinic's saved custom brands & stored counts
+      Object.values(clinicCatalog || {}).forEach((entry) => {
+        if (!entry || !entry.name) return;
+        const k = normalizeMedKey(entry.name);
+        if (!k) return;
+        const existing = map.get(k);
+        map.set(k, {
+          ...(existing || {}),
+          key: k,
+          name: entry.name || existing?.name,
+          salt: entry.salt || existing?.salt || '',
+          freq: entry.freq || existing?.freq || '1-0-1',
+          duration: entry.duration || existing?.duration || '3d',
+          timing: entry.timing || existing?.timing || 'After Food',
+          seedRank: existing?.seedRank || 0,
+          count: Math.max(Number(entry.count) || 0, existing?.count || 0),
+          isCustomBrand: Boolean(entry.isCustomBrand || !existing),
+          isClinicSaved: Boolean(entry.isCustomBrand || (Number(entry.count) || 0) > 0),
+          lastUsedAt: Number(entry.lastUsedAt) || existing?.lastUsedAt || 0
+        });
+      });
+
+      // 3. Tally frequency from historical completed prescriptions in this clinic's queue
+      const liveCounts = new Map();
+      (liveQueue || []).forEach((tok) => {
+        if (!tok) return;
+        const hasRx = tok.status === 'COMPLETED' || (tok.rxNotes && String(tok.rxNotes).trim() && tok.rxNotes !== 'Consultation Completed');
+        if (!hasRx || !tok.rxNotes) return;
+        const parsed = parsePrescriptionText(tok.rxNotes);
+        const ts = tok.consultationEndTime ? new Date(tok.consultationEndTime).getTime() : 0;
+        (parsed.medicines || []).forEach((med) => {
+          const k = normalizeMedKey(med.name);
+          if (!k) return;
+          const prev = liveCounts.get(k) || { count: 0, latestMed: med, latestTs: 0 };
+          liveCounts.set(k, {
+            count: prev.count + 1,
+            latestMed: ts >= prev.latestTs ? med : prev.latestMed,
+            latestTs: Math.max(prev.latestTs, ts)
+          });
+        });
+      });
+
+      liveCounts.forEach((info, k) => {
+        const existing = map.get(k);
+        if (existing) {
+          map.set(k, {
+            ...existing,
+            count: Math.max(existing.count || 0, info.count),
+            isClinicSaved: true,
+            lastUsedAt: Math.max(existing.lastUsedAt || 0, info.latestTs || 0)
+          });
+        } else {
+          map.set(k, {
+            key: k,
+            name: info.latestMed.name,
+            salt: '',
+            freq: info.latestMed.freq || '1-0-1',
+            duration: info.latestMed.duration || '3d',
+            timing: info.latestMed.timing || 'After Food',
+            seedRank: 0,
+            count: info.count,
+            isCustomBrand: true,
+            isClinicSaved: true,
+            lastUsedAt: info.latestTs || 0
+          });
+        }
+      });
+
+      const allItems = Array.from(map.values()).sort((a, b) => {
+        if ((b.count || 0) !== (a.count || 0)) return (b.count || 0) - (a.count || 0);
+        if ((b.seedRank || 0) !== (a.seedRank || 0)) return (b.seedRank || 0) - (a.seedRank || 0);
+        return (b.lastUsedAt || 0) - (a.lastUsedAt || 0);
+      });
+
+      return {
+        top10: allItems.slice(0, 10),
+        allRanked: allItems
+      };
     }
 
     function getPackColorScheme(color) {
@@ -5106,22 +5416,62 @@
           if (typeof unsubscribe === 'function') unsubscribe();
         };
       }, [effectiveSlug, doctor?.clinicSlug, doctor?.clinicId, onSyncQueue]);
+      const ensureCorePacks = (list) => {
+        const defaults = getDefaultPrescriptionPacks(doctorScopeKey);
+        if (!Array.isArray(list) || list.length === 0) return defaults;
+        try {
+          const seedFlagKey = `goyoh_rx_bodypain_seeded_${doctorScopeKey}`;
+          const alreadySeeded = localStorage.getItem(seedFlagKey);
+          const hasBodyPain = list.some(p => p && (p.id === 'body_pain' || String(p.name || '').toLowerCase().includes('body pain')));
+          if (!hasBodyPain && !alreadySeeded) {
+            const bp = defaults.find(p => p.id === 'body_pain');
+            if (bp) {
+              const gastIdx = list.findIndex(p => p && p.id === 'gastritis');
+              const upgraded = [...list];
+              if (gastIdx >= 0) upgraded.splice(gastIdx + 1, 0, bp);
+              else upgraded.push(bp);
+              localStorage.setItem(seedFlagKey, '1');
+              localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(upgraded));
+              return upgraded;
+            }
+          }
+          if (hasBodyPain && !alreadySeeded) {
+            localStorage.setItem(seedFlagKey, '1');
+          }
+        } catch (e) {}
+        return list;
+      };
+
       const [doctorPacks, setDoctorPacks] = useState(() => {
         try {
           const saved = localStorage.getItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`);
           if (saved) {
             const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) return ensureCorePacks(parsed);
           }
         } catch (e) {}
         return getDefaultPrescriptionPacks(doctorScopeKey);
       });
 
       const [customRx, setCustomRx] = useState('');
+      const [rxMedicines, setRxMedicines] = useState([]);
+      const [rxAdvice, setRxAdvice] = useState('');
+      const [showRawRxEditor, setShowRawRxEditor] = useState(false);
       const [selectedTemplate, setSelectedTemplate] = useState('Fever / Viral Pack');
+      const [medSearchQuery, setMedSearchQuery] = useState('');
+      const [medSearchFocused, setMedSearchFocused] = useState(false);
+      const [recentAddedTablet, setRecentAddedTablet] = useState('');
       const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
       const [searchQuery, setSearchQuery] = useState('');
       const [dateFilter, setDateFilter] = useState('today'); // 'today' | '1week' | '1month'
+
+      const clinicCatalogKey = effectiveSlug || canonicalSlug(doctor?.clinicSlug) || doctorScopeKey;
+      const [clinicMedCatalog, setClinicMedCatalog] = useState(() => loadClinicMedCatalog(clinicCatalogKey, doctor));
+
+      // Keep clinic catalog hydrated when switching clinic or when doctor doc updates from Firestore
+      useEffect(() => {
+        setClinicMedCatalog(loadClinicMedCatalog(clinicCatalogKey, doctor));
+      }, [clinicCatalogKey, doctor?.medicineCatalog]);
 
       // Pack Modal & Notification State
       const [showPackModal, setShowPackModal] = useState(false);
@@ -5133,6 +5483,21 @@
       const [packFormMedicines, setPackFormMedicines] = useState('');
       const [packToast, setPackToast] = useState('');
 
+      const applyStructuredRx = (nextMeds, nextAdvice) => {
+        const safeMeds = Array.isArray(nextMeds) ? nextMeds : [];
+        const safeAdvice = typeof nextAdvice === 'string' ? nextAdvice : '';
+        setRxMedicines(safeMeds);
+        setRxAdvice(safeAdvice);
+        setCustomRx(serializePrescriptionRows(safeMeds, safeAdvice));
+      };
+
+      const loadRxFromText = (rawText) => {
+        const parsed = parsePrescriptionText(rawText || '');
+        setRxMedicines(parsed.medicines);
+        setRxAdvice(parsed.advice);
+        setCustomRx(serializePrescriptionRows(parsed.medicines, parsed.advice) || String(rawText || ''));
+      };
+
       // Scoped Doctor Synchronization: load and sync doctor's personal packs
       useEffect(() => {
         try {
@@ -5140,7 +5505,7 @@
           if (saved) {
             const parsed = JSON.parse(saved);
             if (Array.isArray(parsed) && parsed.length > 0) {
-              setDoctorPacks(parsed);
+              setDoctorPacks(ensureCorePacks(parsed));
             } else {
               setDoctorPacks(getDefaultPrescriptionPacks(doctorScopeKey));
             }
@@ -5155,9 +5520,10 @@
           .then(res => res.json())
           .then(data => {
             if (data.success && Array.isArray(data.packs) && data.packs.length > 0) {
-              setDoctorPacks(data.packs);
+              const upgraded = ensureCorePacks(data.packs);
+              setDoctorPacks(upgraded);
               try {
-                localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(data.packs));
+                localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(upgraded));
               } catch (e) {}
             }
           })
@@ -5168,10 +5534,10 @@
       useEffect(() => {
         const handlePacksUpdated = () => {
           try {
-            const saved = localStorage.getItem(goyoh_doctor_rx_packs_);
+            const saved = localStorage.getItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`);
             if (saved) {
               const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed) && parsed.length > 0) setDoctorPacks(parsed);
+              if (Array.isArray(parsed) && parsed.length > 0) setDoctorPacks(ensureCorePacks(parsed));
             }
           } catch(e) {}
         };
@@ -5186,7 +5552,7 @@
       // Auto-set template notes from doctor's own first pack if customRx is empty
       useEffect(() => {
         if (!customRx && doctorPacks.length > 0) {
-          setCustomRx(doctorPacks[0].medicines);
+          loadRxFromText(doctorPacks[0].medicines);
           setSelectedTemplate(doctorPacks[0].name);
         }
       }, [doctorScopeKey]);
@@ -5391,17 +5757,129 @@
       const handleSelectPack = (pack) => {
         if (!pack) return;
         setSelectedTemplate(pack.name);
-        setCustomRx(pack.medicines);
+        loadRxFromText(pack.medicines);
+      };
+
+      const rankedTablets = useMemo(() => {
+        return computeRankedClinicTablets(liveQueue, clinicMedCatalog);
+      }, [liveQueue, clinicMedCatalog]);
+
+      const medSearchResults = useMemo(() => {
+        const q = (medSearchQuery || '').trim().toLowerCase();
+        if (q.length < 2) return [];
+        const qKey = normalizeMedKey(q);
+        const stripFormPrefix = (s) => String(s || '').toLowerCase().replace(/^(tab|cap|syp|inj|gel|drop|drops|sachet|oint)\.?\s+/, '').trim();
+        const getMatchScore = (item) => {
+          const fullN = (item.name || '').toLowerCase();
+          const bareN = stripFormPrefix(fullN);
+          const s = (item.salt || '').toLowerCase();
+          if (bareN.startsWith(q) || fullN.startsWith(q)) return 4;
+          if (fullN.includes(' ' + q) || bareN.includes(' ' + q)) return 3;
+          if (fullN.includes(q) || (qKey && item.key.includes(qKey))) return 2;
+          if (s.startsWith(q) || s.includes(' ' + q)) return 1;
+          if (s.includes(q)) return 0.5;
+          return 0;
+        };
+        return (rankedTablets.allRanked || [])
+          .filter(item => getMatchScore(item) > 0)
+          .sort((a, b) => {
+            const aSaved = (a.isClinicSaved || a.isCustomBrand || (a.count || 0) > 0) ? 1 : 0;
+            const bSaved = (b.isClinicSaved || b.isCustomBrand || (b.count || 0) > 0) ? 1 : 0;
+            if (bSaved !== aSaved) return bSaved - aSaved;
+            const aScore = getMatchScore(a);
+            const bScore = getMatchScore(b);
+            if (bScore !== aScore) return bScore - aScore;
+            if ((b.count || 0) !== (a.count || 0)) return (b.count || 0) - (a.count || 0);
+            return (b.seedRank || 0) - (a.seedRank || 0);
+          })
+          .slice(0, 12);
+      }, [medSearchQuery, rankedTablets]);
+
+      const handleRemoveRxMed = (uid) => {
+        const next = rxMedicines.filter(m => m.uid !== uid);
+        applyStructuredRx(next, rxAdvice);
+      };
+
+      const handleChangeRxMedFreq = (uid, freq) => {
+        const next = rxMedicines.map(m => {
+          if (m.uid !== uid) return m;
+          const nextDur = (freq !== 'SOS' && !m.duration) ? '3d' : m.duration;
+          return { ...m, freq, duration: nextDur };
+        });
+        applyStructuredRx(next, rxAdvice);
+      };
+
+      const handleChangeRxMedDuration = (uid, duration) => {
+        const next = rxMedicines.map(m => (m.uid === uid ? { ...m, duration } : m));
+        applyStructuredRx(next, rxAdvice);
+      };
+
+      const handleCycleRxMedTiming = (uid) => {
+        const next = rxMedicines.map(m => {
+          if (m.uid !== uid) return m;
+          const idx = RX_TIMING_OPTIONS.findIndex(t => t.toLowerCase() === String(m.timing || '').toLowerCase());
+          const nextTiming = RX_TIMING_OPTIONS[(idx + 1) % RX_TIMING_OPTIONS.length];
+          return { ...m, timing: nextTiming };
+        });
+        applyStructuredRx(next, rxAdvice);
+      };
+
+      const handleQuickAddTablet = (tablet, isNewBrand = false) => {
+        const rawName = String(tablet?.name || '').trim();
+        if (!rawName) return;
+        const formattedName = /^(tab|cap|syp|inj|gel|drop|drops|sachet|oint)\b/i.test(rawName)
+          ? rawName
+          : rawName;
+        const newRow = {
+          uid: `rx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: formattedName,
+          freq: tablet.freq || '1-0-1',
+          duration: tablet.duration || (tablet.freq === 'SOS' ? '' : '3d'),
+          timing: tablet.timing || 'After Food'
+        };
+        const nextMeds = [...rxMedicines, newRow];
+        applyStructuredRx(nextMeds, rxAdvice);
+
+        const k = normalizeMedKey(formattedName);
+        if (k && (isNewBrand || tablet.isClinicSaved || tablet.isCustomBrand)) {
+          const prevEntry = clinicMedCatalog[k] || {};
+          const nextCatalog = {
+            ...clinicMedCatalog,
+            [k]: {
+              ...prevEntry,
+              key: k,
+              name: formattedName,
+              salt: tablet.salt || prevEntry.salt || '',
+              freq: newRow.freq,
+              duration: newRow.duration,
+              timing: newRow.timing,
+              isCustomBrand: Boolean(isNewBrand || prevEntry.isCustomBrand || tablet.isCustomBrand),
+              isClinicSaved: true,
+              count: Number(prevEntry.count) || 0,
+              lastUsedAt: Date.now()
+            }
+          };
+          setClinicMedCatalog(nextCatalog);
+          saveClinicMedCatalog(clinicCatalogKey, nextCatalog, effectiveSlug || doctor?.clinicSlug);
+        }
+
+        if (isNewBrand) {
+          setMedSearchQuery('');
+          setMedSearchFocused(false);
+        }
+        setRecentAddedTablet(formattedName);
+        setTimeout(() => setRecentAddedTablet(''), 1500);
       };
 
       const handleOpenSaveAsMyPack = () => {
-        const currentContent = (customRx || '').trim();
+        const serializedNow = serializePrescriptionRows(rxMedicines, rxAdvice);
+        const currentContent = (serializedNow || customRx || '').trim();
         setPackModalMode('save_current');
         setEditingPackId(null);
         setPackFormName(selectedTemplate || (inConsultation?.complaint ? `${inConsultation.complaint} Pack` : 'My Custom Pack'));
         setPackFormTag(selectedTemplate ? selectedTemplate.slice(0, 10).toUpperCase() : 'MY PACK');
         setPackFormColor('teal');
-        setPackFormMedicines(currentContent || '1. Tab Paracetamol 650 mg — 1 tab TDS x 3 Days\nAdvice:\n• Rest and hydration');
+        setPackFormMedicines(currentContent || '1. Tab Paracetamol 650 mg — 1-1-1 (After Food) x 3 Days\nAdvice:\n• Rest and hydration');
         setShowPackModal(true);
       };
 
@@ -5439,7 +5917,7 @@
           const nextPack = updated[0];
           if (nextPack) {
             setSelectedTemplate(nextPack.name);
-            setCustomRx(nextPack.medicines);
+            loadRxFromText(nextPack.medicines);
           } else {
             setSelectedTemplate('Custom Prescription');
           }
@@ -5481,7 +5959,7 @@
 
         setDoctorPacks(updated);
         setSelectedTemplate(packEntry.name);
-        setCustomRx(packEntry.medicines);
+        loadRxFromText(packEntry.medicines);
         try {
           localStorage.setItem(`goyoh_doctor_rx_packs_${doctorScopeKey}`, JSON.stringify(updated));
         } catch (err) {}
@@ -5595,8 +6073,37 @@
 
       const handleUnifiedCompleteConsultation = () => {
         if (!inConsultation) return;
-        const currentRx = customRx || 'Consultation Completed';
+        const serialized = serializePrescriptionRows(rxMedicines, rxAdvice);
+        const currentRx = serialized || customRx || 'Consultation Completed';
         const currentTpl = selectedTemplate || 'Standard Prescription';
+
+        // Update clinic-wide tablet usage frequency and saved brand defaults
+        if (rxMedicines && rxMedicines.length > 0) {
+          const nextCatalog = { ...(clinicMedCatalog || {}) };
+          const rankedMap = new Map((rankedTablets.allRanked || []).map(item => [item.key, item]));
+          rxMedicines.forEach((med) => {
+            const k = normalizeMedKey(med.name);
+            if (!k) return;
+            const prev = nextCatalog[k] || {};
+            const liveMeta = rankedMap.get(k);
+            const currentBaseCount = Math.max(Number(prev.count) || 0, Number(liveMeta?.count) || 0);
+            nextCatalog[k] = {
+              ...prev,
+              key: k,
+              name: med.name,
+              salt: prev.salt || liveMeta?.salt || '',
+              freq: med.freq || prev.freq || '1-0-1',
+              duration: med.duration || prev.duration || '3d',
+              timing: med.timing || prev.timing || 'After Food',
+              isCustomBrand: Boolean(prev.isCustomBrand || !liveMeta || liveMeta.isCustomBrand),
+              isClinicSaved: true,
+              count: currentBaseCount + 1,
+              lastUsedAt: Date.now()
+            };
+          });
+          setClinicMedCatalog(nextCatalog);
+          saveClinicMedCatalog(clinicCatalogKey, nextCatalog, effectiveSlug || doctor?.clinicSlug);
+        }
 
         const finalAge = (activeAge !== undefined && activeAge !== null && String(activeAge).trim() !== '' && String(activeAge).trim() !== '—')
           ? String(activeAge).trim()
@@ -5613,12 +6120,13 @@
 
         // Preload starter pack for next incoming patient
         if (doctorPacks && doctorPacks.length > 0) {
-          setCustomRx(doctorPacks[0].medicines);
+          loadRxFromText(doctorPacks[0].medicines);
           setSelectedTemplate(doctorPacks[0].name);
         } else {
-          setCustomRx('');
+          applyStructuredRx([], '');
           setSelectedTemplate('Standard Prescription');
         }
+        setMedSearchQuery('');
       };
 
       return (
@@ -5855,20 +6363,20 @@
                     </div>
                   ) : null}
 
-                  {/* Doctor Custom Prescription Packs (Scoped to Doctor) */}
-                  <div className="mt-6">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  {/* 1. 1-Tap Diagnosis Pack Chips */}
+                  <div className="mt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center space-x-2">
                         <label className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center space-x-1.5">
-                          <span>⚡ 1-Click Clinical Rx Templates</span>
+                          <span>⚡ 1-Tap Diagnosis Packs</span>
                         </label>
                         <span className="text-[10px] bg-teal-500/10 text-teal-300 border border-teal-500/30 px-2 py-0.5 rounded-full font-bold">
-                          🩺 {formatDoctorName(doctor.doctorName)}'s Packs ({doctorPacks.length})
+                          🩺 {formatDoctorName(doctor.doctorName)} ({doctorPacks.length})
                         </span>
                       </div>
                       <div className="flex items-center space-x-2">
                         {selectedTemplate && (
-                          <span className="text-xs text-teal-400 font-semibold hidden md:inline">
+                          <span className="text-[11px] text-teal-400 font-semibold hidden md:inline">
                             Active: {selectedTemplate}
                           </span>
                         )}
@@ -5883,89 +6391,401 @@
                       </div>
                     </div>
 
-                    {/* Packs Grid */}
-                    <div className="flex overflow-x-auto pb-2 gap-2 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:overflow-visible">
+                    {/* 1-Tap Diagnosis Pack Chips */}
+                    <div className="flex flex-wrap gap-1.5 sm:gap-2">
                       {doctorPacks.map((pack) => {
                         const isSelected = selectedTemplate === pack.name;
                         const colorScheme = getPackColorScheme(pack.color);
+                        const chipLabel = getShortPackChipLabel(pack.name);
                         return (
                           <div
                             key={pack.id}
+                            data-testid={`diagnosis-pack-${pack.id}`}
                             onClick={() => handleSelectPack(pack)}
-                            className={`flex-shrink-0 min-w-[125px] sm:min-w-0 p-2 sm:p-2.5 rounded-xl border text-left transition relative group cursor-pointer flex flex-col justify-between ${
+                            className={`px-3 py-1.5 rounded-xl border text-left transition relative group cursor-pointer inline-flex items-center space-x-1.5 select-none active:scale-95 ${
                               isSelected
                                 ? `${colorScheme.activeBg} ${colorScheme.activeBorder} ring-2 ${colorScheme.ring}`
-                                : `${colorScheme.idleBg} ${colorScheme.idleBorder} hover:border-slate-600`
+                                : `${colorScheme.idleBg} ${colorScheme.idleBorder} hover:border-slate-500`
                             }`}
+                            title={pack.name}
                           >
-                            <div>
-                              <div className="flex items-center justify-between gap-1 mb-1">
-                                <span className={`font-bold text-xs sm:text-sm truncate ${colorScheme.text}`}>
-                                  {getPackEmoji(pack.name)} {pack.name}
-                                </span>
-                                <span className={`text-[9px] sm:text-[10px] px-1.5 py-0.5 rounded font-mono font-semibold shrink-0 ${colorScheme.tagBg} ${colorScheme.tagText}`}>
-                                  {pack.tag || 'Rx'}
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-slate-400 line-clamp-2 leading-tight">
-                                {pack.medicines.split('\n')[0] || 'Custom prescription & advice'}
-                              </p>
-                            </div>
-
-                            <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px]">
-                              <span className={isSelected ? 'text-teal-300 font-bold' : 'text-slate-500'}>
-                                {isSelected ? '✓ Active Template' : 'Click to Apply'}
-                              </span>
-                              <div className="flex items-center space-x-1.5 opacity-0 group-hover:opacity-100 transition">
+                            <span className="text-xs sm:text-sm leading-none">{getPackEmoji(pack.name)}</span>
+                            <span className={`font-bold text-xs sm:text-sm whitespace-nowrap ${colorScheme.text}`}>
+                              {chipLabel}
+                            </span>
+                            {isSelected && (
+                              <span className="text-[10px] text-teal-300 font-black">✓</span>
+                            )}
+                            <span className="inline-flex items-center space-x-0.5 ml-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition">
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenEditPack(pack, e)}
+                                className="p-0.5 hover:bg-slate-700/80 text-slate-300 hover:text-white rounded transition text-[10px]"
+                                title={`Edit ${pack.name}`}
+                              >
+                                ✏️
+                              </button>
+                              {pack.isCustom && (
                                 <button
                                   type="button"
-                                  onClick={(e) => handleOpenEditPack(pack, e)}
-                                  className="p-1 hover:bg-slate-700/80 text-slate-300 hover:text-white rounded transition"
-                                  title="Edit this pack"
+                                  onClick={(e) => handleDeletePack(pack.id, pack.name, e)}
+                                  className="p-0.5 hover:bg-rose-900/50 text-slate-400 hover:text-rose-400 rounded transition text-[10px]"
+                                  title={`Delete ${pack.name}`}
                                 >
-                                  ✏️
+                                  🗑️
                                 </button>
-                                {pack.isCustom && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => handleDeletePack(pack.id, pack.name, e)}
-                                    className="p-1 hover:bg-rose-900/50 text-slate-400 hover:text-rose-400 rounded transition"
-                                    title="Delete this pack"
-                                  >
-                                    🗑️
-                                  </button>
-                                )}
-                              </div>
-                            </div>
+                              )}
+                            </span>
                           </div>
                         );
                       })}
                     </div>
                   </div>
 
-                  {/* Prescription Notes Editor with Save as My Pack Button */}
-                  <div className="mt-5">
-                    <div className="flex items-center justify-between mb-2">
-                      <label className="text-xs font-bold text-slate-300 uppercase tracking-wider block">
-                        Prescription / Advice (Editable):
-                      </label>
-                      <button
-                        type="button"
-                        onClick={handleOpenSaveAsMyPack}
-                        className="px-3 py-1 bg-gradient-to-r from-teal-500/20 to-emerald-500/20 hover:from-teal-500/30 hover:to-emerald-500/30 border border-teal-500/40 hover:border-teal-400 text-teal-300 hover:text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer shadow-sm active:scale-95"
-                        title={`Save current prescription as a custom template for ${formatDoctorName(doctor.doctorName)}`}
-                      >
-                        <span>💾 Save as My Pack</span>
-                      </button>
+                  {/* 2. Auto-Ranked "Quick-Tap Top 10 Tablets" Bar */}
+                  <div className="mt-4 pt-3.5 border-t border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                          🔥 Quick-Tap Top 10 Tablets
+                        </span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-medium">
+                          Auto-ranked for clinic
+                        </span>
+                      </div>
+                      {recentAddedTablet && (
+                        <span className="text-[11px] font-bold text-emerald-400 animate-fade-in">
+                          ✓ Added {recentAddedTablet}
+                        </span>
+                      )}
                     </div>
-                    <textarea
-                      rows="4"
-                      wrap="soft"
-                      value={customRx}
-                      onChange={(e) => setCustomRx(e.target.value)}
-                      placeholder="Select a 1-click template above or type custom prescription / medications..."
-                      className="w-full min-w-0 max-w-full bg-slate-950 border border-slate-700 rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 md:p-4 text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-teal-500 leading-normal sm:leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-y-auto overflow-x-hidden resize-y"
-                    />
+
+                    <div
+                      data-testid="quick-tap-top10-bar"
+                      className="flex items-center gap-1.5 overflow-x-auto pb-1.5 sm:flex-wrap sm:overflow-visible"
+                    >
+                      {(rankedTablets.top10 || []).map((tab) => {
+                        const alreadyInRx = rxMedicines.some(m => normalizeMedKey(m.name) === tab.key);
+                        return (
+                          <button
+                            key={tab.key}
+                            type="button"
+                            onClick={() => handleQuickAddTablet(tab, false)}
+                            title={`${tab.name}${tab.salt ? ' (' + tab.salt + ')' : ''} — ${tab.freq} (${tab.timing}) x ${tab.duration}`}
+                            className={`flex-shrink-0 px-2.5 py-1.5 rounded-xl border text-left transition cursor-pointer inline-flex items-center space-x-1.5 active:scale-95 ${
+                              alreadyInRx
+                                ? 'bg-teal-950/60 border-teal-500/60 text-teal-200'
+                                : 'bg-slate-950/90 hover:bg-slate-800 border-slate-700/90 hover:border-teal-500/60 text-slate-200'
+                            }`}
+                          >
+                            <span className="text-teal-400 font-black text-xs">+</span>
+                            <span className="text-xs font-bold whitespace-nowrap">{tab.name}</span>
+                            <span className="text-[10px] font-mono text-slate-400 hidden sm:inline whitespace-nowrap">
+                              {tab.freq} • {tab.duration}
+                            </span>
+                            {(tab.count || 0) > 0 && (
+                              <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold font-mono">
+                                {tab.count}×
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 3. Fast Search Fallback for Custom / Rare Tablets */}
+                  <div className="mt-3 relative">
+                    <div className="flex items-center bg-slate-950 border border-slate-700 focus-within:border-teal-400 rounded-xl px-3 py-2 transition shadow-inner">
+                      <span className="text-slate-400 text-xs mr-2">🔍</span>
+                      <input
+                        type="text"
+                        data-testid="medicine-search-input"
+                        value={medSearchQuery}
+                        onFocus={() => setMedSearchFocused(true)}
+                        onBlur={() => setTimeout(() => setMedSearchFocused(false), 180)}
+                        onChange={(e) => {
+                          setMedSearchQuery(e.target.value);
+                          setMedSearchFocused(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const trimmed = medSearchQuery.trim();
+                            if (!trimmed) return;
+                            if (medSearchResults.length > 0 && normalizeMedKey(medSearchResults[0].name) === normalizeMedKey(trimmed)) {
+                              handleQuickAddTablet(medSearchResults[0], true);
+                            } else if (medSearchResults.length > 0 && medSearchResults[0].isClinicSaved) {
+                              handleQuickAddTablet(medSearchResults[0], false);
+                            } else {
+                              handleQuickAddTablet({ name: trimmed, freq: '1-0-1', duration: '5d', timing: 'After Food', isCustomBrand: true }, true);
+                            }
+                          }
+                        }}
+                        placeholder="Search brand or salt (type 2+ letters) or add new tablet..."
+                        className="w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none font-medium"
+                      />
+                      {medSearchQuery.trim().length > 0 && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            const trimmed = medSearchQuery.trim();
+                            if (trimmed) {
+                              handleQuickAddTablet({ name: trimmed, freq: '1-0-1', duration: '5d', timing: 'After Food', isCustomBrand: true }, true);
+                            }
+                          }}
+                          className="ml-2 px-2.5 py-1 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-[11px] whitespace-nowrap cursor-pointer transition flex-shrink-0"
+                        >
+                          + Add Brand
+                        </button>
+                      )}
+                      {medSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setMedSearchQuery('')}
+                          className="ml-1.5 text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                          title="Clear search"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Dropdown Results (Saved Clinic Brands First + 1-Tap New Brand Add) */}
+                    {medSearchFocused && medSearchQuery.trim().length >= 2 && (
+                      <div
+                        data-testid="medicine-search-results"
+                        className="mt-1.5 bg-slate-950 border border-teal-500/40 rounded-xl shadow-2xl overflow-hidden max-h-60 overflow-y-auto divide-y divide-slate-800/80 z-20 relative"
+                      >
+                        {medSearchResults.map((item) => {
+                          const isSaved = Boolean(item.isClinicSaved || item.isCustomBrand || (item.count || 0) > 0);
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                handleQuickAddTablet(item, false);
+                                setMedSearchQuery('');
+                                setMedSearchFocused(false);
+                              }}
+                              className="w-full px-3 py-2.5 text-left hover:bg-slate-800/80 flex items-center justify-between gap-2 transition cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center space-x-2">
+                                  <span className="text-xs sm:text-sm font-bold text-white truncate">{item.name}</span>
+                                  {isSaved ? (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold uppercase whitespace-nowrap">
+                                      {item.count > 0 ? `Clinic • ${item.count}×` : 'Saved Brand'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold whitespace-nowrap">
+                                      GP Catalog
+                                    </span>
+                                  )}
+                                </div>
+                                {item.salt && (
+                                  <p className="text-[11px] text-slate-400 truncate mt-0.5">{item.salt}</p>
+                                )}
+                              </div>
+                              <div className="flex items-center space-x-2 flex-shrink-0">
+                                <span className="text-[11px] font-mono text-teal-300 font-semibold">
+                                  {item.freq} • {item.duration}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-lg bg-teal-500/15 text-teal-300 border border-teal-500/30 text-[11px] font-bold">
+                                  + Add
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+
+                        {/* Always offer 1-tap new brand add if not exact match */}
+                        {!medSearchResults.some(r => normalizeMedKey(r.name) === normalizeMedKey(medSearchQuery.trim())) && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleQuickAddTablet({
+                                name: medSearchQuery.trim(),
+                                freq: '1-0-1',
+                                duration: '5d',
+                                timing: 'After Food',
+                                isCustomBrand: true
+                              }, true);
+                            }}
+                            className="w-full px-3 py-2.5 text-left bg-teal-950/40 hover:bg-teal-900/50 flex items-center justify-between gap-2 transition cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-xs font-extrabold text-teal-300">
+                                + Add &amp; Save New Brand: &ldquo;{medSearchQuery.trim()}&rdquo;
+                              </span>
+                              <p className="text-[10px] text-slate-400">Adds to current Rx &amp; saves in clinic brand library</p>
+                            </div>
+                            <span className="text-[11px] font-mono font-bold text-slate-950 bg-teal-400 px-2.5 py-1 rounded-lg flex-shrink-0">
+                              1-0-1 • 5d
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Editable Inline Medicine Rows + Advice + Save as My Pack */}
+                  <div className="mt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <label className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center space-x-2">
+                        <span>💊 Current Prescription ({rxMedicines.length} Meds)</span>
+                      </label>
+                      <div className="flex items-center space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowRawRxEditor(v => !v)}
+                          className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white rounded-xl text-[11px] font-bold transition cursor-pointer"
+                        >
+                          {showRawRxEditor ? '🎛️ Inline Mode' : '📝 Raw Text'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleOpenSaveAsMyPack}
+                          className="px-3 py-1 bg-gradient-to-r from-teal-500/20 to-emerald-500/20 hover:from-teal-500/30 hover:to-emerald-500/30 border border-teal-500/40 hover:border-teal-400 text-teal-300 hover:text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer shadow-sm active:scale-95"
+                          title={`Save current prescription as a custom template for ${formatDoctorName(doctor.doctorName)}`}
+                        >
+                          <span>💾 Save as My Pack</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {showRawRxEditor ? (
+                      <textarea
+                        rows="6"
+                        wrap="soft"
+                        value={customRx}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCustomRx(val);
+                          const parsed = parsePrescriptionText(val);
+                          setRxMedicines(parsed.medicines);
+                          setRxAdvice(parsed.advice);
+                        }}
+                        placeholder="Select a diagnosis pack above or tap quick-add tablets..."
+                        className="w-full min-w-0 max-w-full bg-slate-950 border border-slate-700 rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-teal-500 leading-normal sm:leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-y-auto overflow-x-hidden resize-y"
+                      />
+                    ) : (
+                      <div className="space-y-2">
+                        {rxMedicines.length === 0 ? (
+                          <div className="p-4 rounded-2xl bg-slate-950/70 border border-dashed border-slate-700 text-center text-xs text-slate-400">
+                            No medicines added yet. Tap a Diagnosis Pack or any Quick-Tap Tablet above.
+                          </div>
+                        ) : (
+                          <div data-testid="rx-medicine-rows" className="space-y-2">
+                            {rxMedicines.map((med, idx) => (
+                              <div
+                                key={med.uid}
+                                data-testid={`rx-med-row-${idx}`}
+                                className="bg-slate-950/90 border border-slate-800 hover:border-slate-700 rounded-xl p-2.5 sm:px-3 sm:py-2.5 transition flex flex-col gap-2"
+                              >
+                                {/* Row Top: Index + Medicine Name + Timing Badge + Remove × */}
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                                    <span className="w-5 h-5 rounded-md bg-teal-500/15 border border-teal-500/30 text-teal-300 font-mono font-bold text-[11px] flex items-center justify-center flex-shrink-0">
+                                      {idx + 1}
+                                    </span>
+                                    <span className="text-xs sm:text-sm font-bold text-white break-words">
+                                      {med.name}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCycleRxMedTiming(med.uid)}
+                                      className="text-[10px] px-2 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-medium transition cursor-pointer"
+                                      title="Tap to change timing (After Food / Before Food / Before Breakfast / At Bedtime)"
+                                    >
+                                      {med.timing || 'After Food'}
+                                    </button>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveRxMed(med.uid)}
+                                    aria-label={`Remove ${med.name}`}
+                                    title="Remove medicine"
+                                    className="w-6 h-6 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/50 text-slate-400 hover:text-rose-300 font-black text-sm leading-none flex items-center justify-center flex-shrink-0 transition cursor-pointer"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+
+                                {/* Row Controls: 1-Tap Frequency Pills & Duration Pills */}
+                                <div className="flex flex-wrap items-center justify-between gap-2 pl-6 sm:pl-7">
+                                  {/* Frequency Pills */}
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {RX_FREQUENCY_OPTIONS.map((freqOpt) => {
+                                      const isFreqActive = (med.freq || '').toUpperCase() === freqOpt;
+                                      return (
+                                        <button
+                                          key={freqOpt}
+                                          type="button"
+                                          onClick={() => handleChangeRxMedFreq(med.uid, freqOpt)}
+                                          className={`px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold border transition cursor-pointer active:scale-95 ${
+                                            isFreqActive
+                                              ? 'bg-teal-500 text-slate-950 border-teal-400 shadow-sm shadow-teal-500/20'
+                                              : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white hover:border-slate-600'
+                                          }`}
+                                        >
+                                          {freqOpt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* Duration Pills */}
+                                  <div className="flex items-center gap-1">
+                                    {RX_DURATION_OPTIONS.map((durOpt) => {
+                                      const isDurActive = (med.duration || '').toLowerCase() === durOpt;
+                                      return (
+                                        <button
+                                          key={durOpt}
+                                          type="button"
+                                          onClick={() => handleChangeRxMedDuration(med.uid, durOpt)}
+                                          className={`px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold border transition cursor-pointer active:scale-95 ${
+                                            isDurActive
+                                              ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-sm shadow-amber-400/20'
+                                              : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white hover:border-slate-600'
+                                          }`}
+                                        >
+                                          {durOpt}
+                                        </button>
+                                      );
+                                    })}
+                                    {med.duration && !RX_DURATION_OPTIONS.includes((med.duration || '').toLowerCase()) && (
+                                      <span className="px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                                        {med.duration}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Compact Advice Box */}
+                        <div className="pt-1">
+                          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                            Clinical Advice / Instructions (Optional):
+                          </label>
+                          <textarea
+                            rows="2"
+                            wrap="soft"
+                            value={rxAdvice}
+                            onChange={(e) => applyStructuredRx(rxMedicines, e.target.value)}
+                            placeholder="Rest, hydration, follow-up instructions..."
+                            className="w-full min-w-0 max-w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl p-2.5 text-xs text-slate-300 focus:outline-none leading-snug resize-y"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     {packToast && (
                       <div className="mt-2.5 p-2.5 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-xs text-emerald-300 flex items-center space-x-2 animate-fade-in">
                         <span>✅</span>
