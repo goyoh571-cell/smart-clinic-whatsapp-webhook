@@ -2117,6 +2117,60 @@
         };
       }, []);
 
+      // Synchronize global queues from Firestore across all clinic tenants for Super Admin Telemetry
+      useEffect(() => {
+        if (currentRoute.mode !== 'super_admin') return;
+        let isSaStored = false;
+        try { isSaStored = localStorage.getItem('goyoh_super_admin_authed') === 'true'; } catch (e) {}
+        if (!isSaStored) return;
+
+        const db = getFirebaseDb();
+        if (!db || typeof db.collection !== 'function') return;
+
+        const unsubAllQueues = db.collection('queues').onSnapshot(
+          (snapshot) => {
+            if (snapshot.metadata?.fromCache && snapshot.empty) return;
+            const grouped = {};
+            snapshot.forEach((doc) => {
+              const data = doc.data() || {};
+              const p = data.patient || {};
+              const pName = String(p.name || '').trim();
+              const pPhone = String(p.phone || '').trim();
+              if (!pName || pName.length < 2 || !pPhone || pPhone.length < 5) return;
+              const lower = pName.toLowerCase();
+              if (lower.includes('automated test') || lower.includes('dummy') || lower.includes('fake patient') || lower.includes('live sync tester')) return;
+              const rawSlug = data.clinicSlug || data.clinicId || '';
+              const slugKey = canonicalSlug(rawSlug) || String(rawSlug).trim();
+              if (!slugKey) return;
+              if (!Array.isArray(grouped[slugKey])) grouped[slugKey] = [];
+              grouped[slugKey].push({
+                ...data,
+                id: String(data.id || doc.id),
+                docId: doc.id
+              });
+            });
+            if (Object.keys(grouped).length > 0) {
+              setClinicQueues((prev) => {
+                const merged = { ...prev };
+                Object.entries(grouped).forEach(([slugKey, list]) => {
+                  merged[slugKey] = list;
+                  getSlugVariants(slugKey).forEach((v) => { merged[v] = list; });
+                });
+                try {
+                  localStorage.setItem('smart_clinic_tenant_queues', JSON.stringify(merged));
+                } catch (e) {}
+                return merged;
+              });
+            }
+          },
+          (err) => console.warn('[Firestore Global Queues Sync Warning]:', err)
+        );
+
+        return () => {
+          if (typeof unsubAllQueues === 'function') unsubAllQueues();
+        };
+      }, [currentRoute.mode]);
+
       // Dynamic QR Code Base URL State (with automatic LAN IP detection for mobile Wi-Fi scanning)
       const [qrBaseUrl, setQrBaseUrl] = useState(() => {
         try {
@@ -8843,6 +8897,7 @@
       const [searchTerm, setSearchTerm] = useState('');
       const [statusFilter, setStatusFilter] = useState('ALL');
       const [planFilter, setPlanFilter] = useState('ALL');
+      const [activityFilter, setActivityFilter] = useState('ALL');
       const [showOnboardModal, setShowOnboardModal] = useState(false);
       const [createdCredentialsModal, setCreatedCredentialsModal] = useState(null);
       const [copyFeedback, setCopyFeedback] = useState(false);
@@ -8918,6 +8973,125 @@
         return `CLN-${clean}-${Math.floor(1000 + Math.random() * 9000)}`;
       }, [customClinicId, clinicName]);
 
+      const parseTokenTimestampMs = (token) => {
+        if (!token) return 0;
+        const candidate = token.createdAt || token.consultationStartTime || token.consultationEndTime;
+        if (candidate) {
+          const parsed = new Date(candidate).getTime();
+          if (!isNaN(parsed) && parsed > 0) return parsed;
+        }
+        const numId = Number(token.id);
+        if (!isNaN(numId) && numId > 1000000000000) return numId;
+        return 0;
+      };
+
+      const formatRelativeTimeAgo = (tsMs) => {
+        if (!tsMs || tsMs <= 0) return 'No scans yet';
+        const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+        if (diffSec < 60) return 'Just now';
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `${diffMin} min${diffMin === 1 ? '' : 's'} ago`;
+        const diffHr = Math.floor(diffMin / 60);
+        if (diffHr < 24) return `${diffHr} hr${diffHr === 1 ? '' : 's'} ago`;
+        const diffDays = Math.floor(diffHr / 24);
+        return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
+      };
+
+      const clinicTelemetryMap = useMemo(() => {
+        const now = new Date();
+        const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const sevenDaysAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+        const map = {};
+
+        (clinics || []).forEach((clinic) => {
+          const mapKey = String(clinic.slug || clinic.id || clinic.clinicId || '');
+          const rawQueue = getQueueForSlug(queues, clinic.slug || clinic.clinicId || '');
+          const seenIds = new Set();
+          const dedupQueue = [];
+          rawQueue.forEach((t, idx) => {
+            const k = String(t?.docId || t?.id || idx);
+            if (!seenIds.has(k)) {
+              seenIds.add(k);
+              dedupQueue.push(t);
+            }
+          });
+
+          let activeQueueCount = 0;
+          let todayTokens = 0;
+          let todayRxCount = 0;
+          let last7DaysTokens = 0;
+          let lastScanTs = 0;
+
+          dedupQueue.forEach((t) => {
+            if (t.status === 'WAITING' || t.status === 'IN_CONSULTATION') {
+              activeQueueCount += 1;
+            }
+            const ts = parseTokenTimestampMs(t);
+            if (ts > lastScanTs) lastScanTs = ts;
+            if (ts >= startOfTodayMs) {
+              todayTokens += 1;
+              if (t.status === 'COMPLETED' || t.rxNotes || t.rxText || t.rxPdfUrl || t.rxPageUrl) {
+                todayRxCount += 1;
+              }
+            }
+            if (ts >= sevenDaysAgoMs) {
+              last7DaysTokens += 1;
+            }
+          });
+
+          // 6 working days/week benchmark (excludes Sunday closures) rounded to 1 decimal place
+          const dailyAvgTokens = Math.round((last7DaysTokens / 6) * 10) / 10;
+
+          let tierKey = 'AT_RISK';
+          let tierLabel = 'AT-RISK';
+          let tierIcon = '🔴';
+          let badgeClasses = 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+
+          if (dailyAvgTokens >= 8.0 || last7DaysTokens >= 48) {
+            tierKey = 'SUPER_GOOD';
+            tierLabel = 'SUPER GOOD';
+            tierIcon = '🚀';
+            badgeClasses = 'bg-gradient-to-r from-purple-500/20 to-emerald-500/20 text-purple-200 border-purple-400/50';
+          } else if (dailyAvgTokens >= 5.0 || last7DaysTokens >= 30) {
+            tierKey = 'GOOD';
+            tierLabel = 'GOOD';
+            tierIcon = '🟢';
+            badgeClasses = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+          } else if (dailyAvgTokens >= 3.0 || last7DaysTokens >= 18) {
+            tierKey = 'AVERAGE';
+            tierLabel = 'AVERAGE';
+            tierIcon = '🟡';
+            badgeClasses = 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+          }
+
+          map[mapKey] = {
+            activeQueueCount,
+            todayTokens,
+            todayRxCount,
+            last7DaysTokens,
+            dailyAvgTokens,
+            lastScanTs,
+            lastScanText: formatRelativeTimeAgo(lastScanTs),
+            tierKey,
+            tierLabel,
+            tierIcon,
+            badgeClasses
+          };
+        });
+
+        return map;
+      }, [clinics, queues]);
+
+      const tierCounts = useMemo(() => {
+        const counts = { SUPER_GOOD: 0, GOOD: 0, AVERAGE: 0, AT_RISK: 0 };
+        Object.values(clinicTelemetryMap).forEach((stats) => {
+          if (counts[stats.tierKey] !== undefined) {
+            counts[stats.tierKey] += 1;
+          }
+        });
+        return counts;
+      }, [clinicTelemetryMap]);
+
       const metrics = useMemo(() => {
         const totalClinics = clinics.length;
         const activeClinics = clinics.filter((c) => c.status !== 'SUSPENDED').length;
@@ -8967,9 +9141,12 @@
 
           const matchPlan = planFilter === 'ALL' || c.subscriptionPlan === planFilter;
 
-          return matchSearch && matchStatus && matchPlan;
+          const stats = clinicTelemetryMap[String(c.slug || c.id || c.clinicId || '')];
+          const matchActivity = activityFilter === 'ALL' || stats?.tierKey === activityFilter;
+
+          return matchSearch && matchStatus && matchPlan && matchActivity;
         });
-      }, [clinics, searchTerm, statusFilter, planFilter]);
+      }, [clinics, searchTerm, statusFilter, planFilter, activityFilter, clinicTelemetryMap]);
 
       const handlePlanChange = (plan) => {
         setSubscriptionPlan(plan);
@@ -9216,6 +9393,19 @@
                   </div>
 
                   <select
+                    value={activityFilter}
+                    onChange={(e) => setActivityFilter(e.target.value)}
+                    aria-label="Activity Health Filter"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-teal-500 font-semibold"
+                  >
+                    <option value="ALL">All Clinics</option>
+                    <option value="SUPER_GOOD">🚀 Super Good (8+/day)</option>
+                    <option value="GOOD">🟢 Good (5–7/day)</option>
+                    <option value="AVERAGE">🟡 Average (3–4/day)</option>
+                    <option value="AT_RISK">🔴 At-Risk (&lt;3/day)</option>
+                  </select>
+
+                  <select
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
                     className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-teal-500 font-semibold"
@@ -9239,6 +9429,63 @@
                 </div>
               </div>
 
+              {/* Activity Health Tier Summary Strip */}
+              <div className="px-5 py-3 bg-slate-950/60 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2 font-bold">
+                  <span className="text-[11px] uppercase tracking-wider text-slate-400 mr-1">Activity Health:</span>
+                  <button
+                    type="button"
+                    onClick={() => setActivityFilter(activityFilter === 'SUPER_GOOD' ? 'ALL' : 'SUPER_GOOD')}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold transition cursor-pointer ${
+                      activityFilter === 'SUPER_GOOD'
+                        ? 'bg-gradient-to-r from-purple-500/30 to-emerald-500/30 text-purple-100 border-purple-400 ring-1 ring-purple-400/50'
+                        : 'bg-purple-500/10 text-purple-300 border-purple-500/30 hover:bg-purple-500/20'
+                    }`}
+                  >
+                    🚀 Super Good: {tierCounts.SUPER_GOOD}
+                  </button>
+                  <span className="text-slate-700">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setActivityFilter(activityFilter === 'GOOD' ? 'ALL' : 'GOOD')}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold transition cursor-pointer ${
+                      activityFilter === 'GOOD'
+                        ? 'bg-emerald-500/30 text-emerald-100 border-emerald-400 ring-1 ring-emerald-400/50'
+                        : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                    }`}
+                  >
+                    🟢 Good: {tierCounts.GOOD}
+                  </button>
+                  <span className="text-slate-700">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setActivityFilter(activityFilter === 'AVERAGE' ? 'ALL' : 'AVERAGE')}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold transition cursor-pointer ${
+                      activityFilter === 'AVERAGE'
+                        ? 'bg-amber-500/30 text-amber-100 border-amber-400 ring-1 ring-amber-400/50'
+                        : 'bg-amber-500/10 text-amber-300 border-amber-500/30 hover:bg-amber-500/20'
+                    }`}
+                  >
+                    🟡 Average: {tierCounts.AVERAGE}
+                  </button>
+                  <span className="text-slate-700">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setActivityFilter(activityFilter === 'AT_RISK' ? 'ALL' : 'AT_RISK')}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold transition cursor-pointer ${
+                      activityFilter === 'AT_RISK'
+                        ? 'bg-rose-500/30 text-rose-100 border-rose-400 ring-1 ring-rose-400/50'
+                        : 'bg-rose-500/10 text-rose-300 border-rose-500/30 hover:bg-rose-500/20'
+                    }`}
+                  >
+                    🔴 At-Risk: {tierCounts.AT_RISK}
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-500 font-mono">
+                  6-day working avg benchmark (7D / 6)
+                </span>
+              </div>
+
               {/* Table */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -9249,7 +9496,7 @@
                       <th className="py-3.5 px-4">Owner / Contact</th>
                       <th className="py-3.5 px-4">Subscription Plan</th>
                       <th className="py-3.5 px-4">Seats & Doctors</th>
-                      <th className="py-3.5 px-4">Live Queue</th>
+                      <th className="py-3.5 px-4">Token &amp; Rx Telemetry</th>
                       <th className="py-3.5 px-4">Status</th>
                       <th className="py-3.5 px-4 text-right">Actions</th>
                     </tr>
@@ -9268,7 +9515,7 @@
                             <div className="text-xs text-slate-500 max-w-sm">
                               {clinics.length === 0
                                 ? 'Your platform is clean. Click "+ Onboard New Clinic" above to onboard your first clinic tenant.'
-                                : 'Try clearing your search term or changing your status filter.'}
+                                : 'Try clearing your search term or changing your status/activity filter.'}
                             </div>
                           </div>
                         </td>
@@ -9276,10 +9523,18 @@
                     ) : (
                       filteredClinics.map((clinic) => {
                         const clinicDoctors = doctors.filter((d) => d.clinicSlug === clinic.slug || d.clinicId === clinic.id || d.clinicId === clinic.clinicId);
-                        const clinicQueue = getQueueForSlug(queues, clinic.slug);
-                        const activeQueueCount = clinicQueue.filter(
-                          (t) => t.status === 'WAITING' || t.status === 'IN_CONSULTATION'
-                        ).length;
+                        const clinicStats = clinicTelemetryMap[String(clinic.slug || clinic.id || clinic.clinicId || '')] || {
+                          activeQueueCount: 0,
+                          todayTokens: 0,
+                          todayRxCount: 0,
+                          last7DaysTokens: 0,
+                          dailyAvgTokens: 0,
+                          lastScanText: 'No scans yet',
+                          tierKey: 'AT_RISK',
+                          tierLabel: 'AT-RISK',
+                          tierIcon: '🔴',
+                          badgeClasses: 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                        };
                         const isSuspended = clinic.status === 'SUSPENDED';
 
                         return (
@@ -9398,17 +9653,28 @@
                             </td>
 
                             <td className="py-3.5 px-4">
-                              <div className="flex items-center space-x-1.5">
-                                <span
-                                  className={`w-2 h-2 rounded-full ${
-                                    activeQueueCount > 0 ? 'bg-amber-400 animate-ping' : 'bg-slate-600'
-                                  }`}
-                                />
-                                <span className="font-mono font-bold text-slate-200">
-                                  {activeQueueCount} Active
-                                </span>
+                              <div className="space-y-1 min-w-[205px]">
+                                <div className="flex items-center space-x-1.5">
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border inline-flex items-center space-x-1 ${clinicStats.badgeClasses}`}>
+                                    <span>{clinicStats.tierIcon}</span>
+                                    <span>{clinicStats.tierLabel}</span>
+                                  </span>
+                                  {clinicStats.activeQueueCount > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono font-bold text-amber-300">
+                                      {clinicStats.activeQueueCount} Live
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-semibold text-slate-200 font-mono">
+                                  Today: <span className="text-white font-bold">{clinicStats.todayTokens} Tokens</span> • <span className="text-emerald-400 font-bold">{clinicStats.todayRxCount} Rx</span>
+                                </div>
+                                <div className="text-[11px] text-cyan-300 font-mono font-semibold">
+                                  Daily Avg (7D): <span className="text-white font-bold">{clinicStats.dailyAvgTokens.toFixed(1)} tokens/day</span> <span className="text-slate-400">({clinicStats.last7DaysTokens} this week)</span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-medium">
+                                  Last Scan: <span className="text-slate-300 font-semibold">{clinicStats.lastScanText}</span>
+                                </div>
                               </div>
-                              <span className="text-[10px] text-slate-500">{clinicQueue.length} total today</span>
                             </td>
 
                             <td className="py-3.5 px-4">
