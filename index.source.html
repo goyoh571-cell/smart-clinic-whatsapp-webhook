@@ -221,6 +221,34 @@
       return s.startsWith('#') ? s : `#${s}`;
     }
 
+    // Helper: Clean Clinic Name Formatter (strips redundant brand prefix & collapses accidental duplicate clinic name)
+    function formatClinicName(rawClinicName) {
+      if (rawClinicName === null || rawClinicName === undefined) return 'Smart Clinic';
+      let cleaned = String(rawClinicName)
+        .trim()
+        .replace(/\s+/g, ' ')
+        .replace(/^(?:goyoh(?:\s+health\s+connect)?\s*[-–—:|]+\s*)+/i, '')
+        .trim();
+      if (!cleaned) return 'Smart Clinic';
+
+      const segs = cleaned
+        .split(/\s*[-–—|]\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (segs.length === 2 && segs[0].toLowerCase() === segs[1].toLowerCase()) {
+        cleaned = segs[0];
+      } else {
+        const words = cleaned.split(/\s+/).filter(Boolean);
+        if (words.length >= 2 && words.length % 2 === 0) {
+          const half = words.length / 2;
+          if (words.slice(0, half).join(' ').toLowerCase() === words.slice(half).join(' ').toLowerCase()) {
+            cleaned = words.slice(0, half).join(' ');
+          }
+        }
+      }
+      return cleaned;
+    }
+
     // Helper: Consistent Doctor Name Formatter (trims, strips repeated leading "Dr."/"Dr", deduplicates clinic name, ensures single "Dr. " prefix)
     function formatDoctorName(rawName, clinicName = '') {
       if (rawName === null || rawName === undefined) return 'Doctor';
@@ -264,20 +292,25 @@
       if (!withoutPrefix) return 'Doctor';
 
       // Strip duplicated/redundant clinic name inside the doctor name field when a distinct name remains
-      const rawClinic = String(clinicName || '').trim().replace(/\s+/g, ' ');
-      if (rawClinic) {
+      const rawClinic = formatClinicName(clinicName || '');
+      if (clinicName && rawClinic) {
+        const baseClinicNoSuffix = rawClinic.replace(/\s+(?:clinic|hospital|care|centre|center|diagnostics|polyclinic)$/i, '').trim();
         const clinicVariants = Array.from(
-          new Set([rawClinic, stripLeadingDrPrefixes(rawClinic)].filter((v) => v && v.length >= 2))
+          new Set([
+            rawClinic,
+            stripLeadingDrPrefixes(rawClinic),
+            baseClinicNoSuffix,
+            stripLeadingDrPrefixes(baseClinicNoSuffix),
+            String(clinicName).trim()
+          ].filter((v) => v && v.length >= 2))
         ).sort((a, b) => b.length - a.length);
 
         for (const cv of clinicVariants) {
           const escaped = cv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const clinicDupRegex = new RegExp(
-            `(?:\\(\\s*${escaped}\\s*\\)|(?:^|[\\s\\-–—|,/]+)${escaped}(?=$|[\\s\\-–—|,/]+))`,
-            'gi'
-          );
+          const clinicDupPattern = `(?:\\(\\s*${escaped}(?:\\s+(?:clinic|hospital|care|centre|center|diagnostics|polyclinic))?\\s*\\)|(?:^|[\\s\\-–—|,/]+)${escaped}(?:\\s+(?:clinic|hospital|care|centre|center|diagnostics|polyclinic))?(?=$|[\\s\\-–—|,/)\\]]+))`;
+          if (!new RegExp(clinicDupPattern, 'i').test(withoutPrefix)) continue;
           const candidate = withoutPrefix
-            .replace(clinicDupRegex, ' ')
+            .replace(new RegExp(clinicDupPattern, 'gi'), ' ')
             .replace(/^[\s\-–—|,/(]+|[\s\-–—|,/)]+$/g, '')
             .replace(/\s+/g, ' ')
             .trim();
@@ -1772,6 +1805,14 @@
           return { mode: 'super_admin_login', slug: null };
         }
         if (path === '/super-admin' || path === '/admin' || hash === '#/super-admin' || hash === '#/admin') {
+          if (!isSuperAdminStored) {
+            try {
+              if (window.history && window.history.replaceState) {
+                window.history.replaceState({}, '', '/super-admin/login');
+              }
+            } catch (e) {}
+            return { mode: 'super_admin_login', slug: null };
+          }
           return { mode: 'super_admin', slug: null };
         }
         if (path === '/login' || path === '/clinic-login' || hash === '#/login' || hash === '#/clinic-login') {
@@ -1858,19 +1899,23 @@
           return { mode: 'doctor', slug };
         }
         if (path === '/dashboard' || hash === '#/dashboard') {
+          let isAuthedStored = false;
+          try { isAuthedStored = localStorage.getItem('smart_clinic_authed') === 'true'; } catch(e){}
           const activeSession = getActiveClinicDashboardSession();
           let savedSlug = activeSession?.slug || null;
           if (!savedSlug) {
             try { savedSlug = localStorage.getItem('smart_clinic_active_clinic_slug'); } catch(e){}
           }
-          if (savedSlug && !LEGACY_MOCK_SLUGS.includes(savedSlug)) {
+          if (isAuthedStored && savedSlug && !LEGACY_MOCK_SLUGS.includes(savedSlug)) {
             return { mode: 'doctor', slug: savedSlug };
           }
           return { mode: 'clinic_login', slug: null };
         }
         if (path === '/' || hash === '#' || hash === '') {
+          let isAuthedStored = false;
+          try { isAuthedStored = localStorage.getItem('smart_clinic_authed') === 'true'; } catch(e){}
           const activeSession = getActiveClinicDashboardSession();
-          if (activeSession?.slug) {
+          if (isAuthedStored && activeSession?.slug) {
             try {
               if (window.history && window.history.replaceState) {
                 window.history.replaceState(
@@ -1891,28 +1936,7 @@
 
       const navigateTo = useCallback((newPath, options = {}) => {
         const { replace = false, state = null } = options || {};
-        const activeSession = getActiveClinicDashboardSession();
-        const isPublicQrRoute =
-          typeof newPath === 'string' &&
-          (newPath.startsWith('/checkin/') ||
-            newPath.startsWith('/q/') ||
-            newPath.startsWith('/queue/') ||
-            newPath.startsWith('/rx/'));
-
-        const activeDashSlug =
-          activeSession?.slug ||
-          (currentRoute?.mode === 'doctor' ? currentRoute?.slug : null);
-
-        let nextState = state ? { ...state } : {};
-        if (isPublicQrRoute && currentRoute?.mode === 'doctor' && activeDashSlug) {
-          nextState = {
-            view: 'mobile_checkin',
-            checkinFromDashboard: true,
-            clinicSlug: activeDashSlug,
-            dashboardPath: `/clinic/${activeDashSlug}/dashboard`,
-            ...nextState
-          };
-        }
+        const nextState = state ? { ...state } : {};
 
         try {
           if (window.history) {
@@ -1925,7 +1949,7 @@
         } catch (e) {}
         setShowQRModal(false);
         setCurrentRoute(parseLocationRoute());
-      }, [currentRoute?.mode, currentRoute?.slug]);
+      }, [parseLocationRoute]);
 
       const handleOpenQRModal = useCallback(() => {
         const dashSlug =
@@ -1965,9 +1989,14 @@
 
           const nextRoute = parseLocationRoute();
           const activeSession = getActiveClinicDashboardSession();
+          let isAuthedStored = false;
+          try {
+            isAuthedStored = localStorage.getItem('smart_clinic_authed') === 'true';
+          } catch (e) {}
 
           // Prevent mobile Back button from dropping an authenticated clinic user onto Login
           if (
+            isAuthedStored &&
             activeSession?.slug &&
             (nextRoute.mode === 'clinic_login' || nextRoute.mode === 'dedicated_clinic_login')
           ) {
@@ -1997,78 +2026,6 @@
           window.removeEventListener('hashchange', onPopState);
         };
       }, [parseLocationRoute]);
-
-      // Seed authenticated Clinic Dashboard history entry when viewing /checkin/... directly on mobile
-      useEffect(() => {
-        const isCheckinOrQueueView =
-          currentRoute.mode === 'mobile_checkin' ||
-          currentRoute.mode === 'mobile_queue' ||
-          currentRoute.mode === 'public_patient';
-
-        if (!isCheckinOrQueueView) return;
-
-        const activeSession = getActiveClinicDashboardSession();
-        if (!activeSession?.slug) return;
-
-        const dashPath = `/clinic/${activeSession.slug}/dashboard`;
-        const currentFullUrl =
-          window.location.pathname + window.location.search + window.location.hash;
-
-        const seedDashboardBackHistory = () => {
-          try {
-            if (
-              window.history &&
-              window.history.replaceState &&
-              window.history.pushState &&
-              !window.history.state?.checkinFromDashboard &&
-              !window.history.state?.seededDashboard
-            ) {
-              window.history.replaceState(
-                { view: 'clinic_dashboard', seededDashboard: true, clinicSlug: activeSession.slug },
-                '',
-                dashPath
-              );
-              window.history.pushState(
-                {
-                  view: currentRoute.mode,
-                  checkinFromDashboard: true,
-                  clinicSlug: activeSession.slug,
-                  dashboardPath: dashPath
-                },
-                '',
-                currentFullUrl
-              );
-            }
-          } catch (e) {}
-        };
-
-        seedDashboardBackHistory();
-
-        // Also ensure first user interaction anchors the pushed history entry for mobile Chrome gesture rules
-        const onFirstInteraction = () => {
-          if (!window.history.state?.checkinFromDashboard) {
-            seedDashboardBackHistory();
-          } else {
-            try {
-              window.history.replaceState(
-                { ...window.history.state, userActivated: true },
-                '',
-                currentFullUrl
-              );
-            } catch (e) {}
-          }
-          window.removeEventListener('touchstart', onFirstInteraction, true);
-          window.removeEventListener('pointerdown', onFirstInteraction, true);
-        };
-
-        window.addEventListener('touchstart', onFirstInteraction, { capture: true, passive: true });
-        window.addEventListener('pointerdown', onFirstInteraction, { capture: true, passive: true });
-
-        return () => {
-          window.removeEventListener('touchstart', onFirstInteraction, true);
-          window.removeEventListener('pointerdown', onFirstInteraction, true);
-        };
-      }, [currentRoute.mode, currentRoute.slug]);
 
       // Clinics list (Clean dynamic multi-tenant state)
       const [clinicsList, setClinicsList] = useState(() => {
@@ -2229,9 +2186,19 @@
         return resolveClinicAndDoctor(initialSlug, clinicsList, doctorsList).doctor;
       });
 
-      // Synchronize activeDoctor whenever activeDoctorClinic changes or upgrades from dynamic placeholder
+      // Synchronize activeDoctor ONLY when authenticated on a clinic dashboard route
       useEffect(() => {
         if (currentRoute.mode !== 'doctor') return;
+        let isStoredAuthed = false;
+        try {
+          isStoredAuthed = Boolean(
+            getActiveClinicDashboardSession() ||
+            localStorage.getItem('smart_clinic_authed') === 'true' ||
+            localStorage.getItem('goyoh_super_admin_authed') === 'true'
+          );
+        } catch (e) {}
+        if (!isStoredAuthed) return;
+
         if (activeDoctorClinic) {
           const { doctor } = resolveClinicAndDoctor(activeDoctorClinic.slug, clinicsList, doctorsList);
           const slugMismatch = activeDoctor && canonicalSlug(activeDoctor.clinicSlug) !== canonicalSlug(activeDoctorClinic.slug);
@@ -2248,7 +2215,6 @@
             if (targetDoctor !== activeDoctor) {
               setActiveDoctor(targetDoctor);
             }
-            setIsClinicAuthed(true);
             saveClinicDashboardSession(activeDoctorClinic.slug, targetDoctor);
           }
         }
@@ -2307,14 +2273,12 @@
         } catch (e) {}
       }, [isSuperAdminAuthed]);
 
-      // Clinic Doctor Authentication State
+      // Clinic Doctor Authentication State (Strict: never auto-auth simply from route URL)
       const [isClinicAuthed, setIsClinicAuthed] = useState(() => {
         try {
-          if (getActiveClinicDashboardSession()) return true;
-          if (parseLocationRoute().mode === 'doctor') return true;
-          return localStorage.getItem('smart_clinic_authed') === 'true';
+          return Boolean(getActiveClinicDashboardSession() || localStorage.getItem('smart_clinic_authed') === 'true');
         } catch (e) {
-          return true;
+          return false;
         }
       });
 
@@ -3375,7 +3339,7 @@
         const trackerUrl = `${effectiveBase}/queue/${targetSlug}?token=${tokenCount}`;
 
         // 1. Dispatch POST request to Render backend endpoint (/api/send-token-alert)
-        const readableClinicName = targetClinic?.name || targetDoc.clinicName || targetSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const readableClinicName = formatClinicName(targetClinic?.name || targetDoc.clinicName || targetSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
         const cleanFormattedDocName = formatDoctorName(targetDoc.doctorName, readableClinicName);
         const tokenAlertPayload = {
           clinicSlug: targetSlug,
@@ -3832,24 +3796,23 @@
         }
 
         if (!isSuperAdminAuthed) {
-          // Strictly block unauthenticated user and redirect to super admin login
-          setTimeout(() => navigateTo('/super-admin/login'), 0);
+          // Strictly enforce authentication on super-admin routes and redirect immediately to /super-admin/login
+          try {
+            if (typeof window !== 'undefined' && window.history && window.history.replaceState && window.location.pathname !== '/super-admin/login') {
+              window.history.replaceState({}, '', '/super-admin/login');
+            }
+          } catch (e) {}
           return (
-            <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-              <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
-                <div className="text-4xl">🔒</div>
-                <h2 className="text-xl font-black text-white">Access Restricted</h2>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Super Admin controls are restricted. Redirecting to Super Admin Authentication...
-                </p>
-                <button
-                  onClick={() => navigateTo('/super-admin/login')}
-                  className="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-xs rounded-xl shadow-lg cursor-pointer"
-                >
-                  Authenticate as Super Admin
-                </button>
-              </div>
-            </div>
+            <SuperAdminLoginView
+              clinics={clinicsList}
+              doctors={doctorsList}
+              onLoginSuccess={() => {
+                setIsSuperAdminAuthed(true);
+                try { localStorage.setItem('goyoh_super_admin_authed', 'true'); } catch(e){}
+                navigateTo('/super-admin', { replace: true });
+              }}
+              onNavigateTo={navigateTo}
+            />
           );
         }
         return (
@@ -3986,28 +3949,14 @@
       // (/checkin/:slug, /queue/:slug?token=XX, /rx/:slug/:tokenId)
       // ======================================================================
       if (currentRoute.mode === 'mobile_checkin' || currentRoute.mode === 'mobile_queue' || currentRoute.mode === 'public_rx' || currentRoute.mode === 'public_patient') {
-        const activeClinicSession = getActiveClinicDashboardSession();
-        const clinicDashboardPath = activeClinicSession?.slug ? `/clinic/${activeClinicSession.slug}/dashboard` : null;
-        const handleBackToClinicDashboard = () => {
-          if (!clinicDashboardPath) return;
-          if (typeof window !== 'undefined' && window.history && window.history.state?.checkinFromDashboard) {
-            window.history.back();
-          } else {
-            navigateTo(clinicDashboardPath, { replace: true });
-          }
-        };
-
         if (isPublicPatientClinicSuspended) {
           return (
             <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-4">
               <header className="border-b border-slate-800 bg-slate-900/90 p-3 px-4 flex items-center justify-between">
-                <span className="text-sm font-bold text-rose-400">⛔ {publicPatientDoctor.clinicName}</span>
-                <button
-                  onClick={() => clinicDashboardPath ? handleBackToClinicDashboard() : navigateTo('/login')}
-                  className="text-xs text-slate-400 hover:text-white px-2.5 py-1 bg-slate-800 rounded-lg"
-                >
-                  {clinicDashboardPath ? '← Dashboard' : 'Portal →'}
-                </button>
+                <span className="text-sm font-bold text-rose-400">⛔ {formatClinicName(publicPatientDoctor.clinicName)}</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                  OPD Paused
+                </span>
               </header>
               <main className="flex-1 flex items-center justify-center p-4">
                 <div className="max-w-md w-full bg-slate-900 border-2 border-rose-500/40 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
@@ -4016,7 +3965,7 @@
                   </div>
                   <h2 className="text-2xl font-black text-white">Clinic Services Suspended</h2>
                   <p className="text-xs text-rose-300 font-semibold leading-relaxed">
-                    Live queue and token registration for <span className="text-white font-bold">{publicPatientDoctor.clinicName}</span> are temporarily unavailable.
+                    Live queue and token registration for <span className="text-white font-bold">{formatClinicName(publicPatientDoctor.clinicName)}</span> are temporarily unavailable.
                   </p>
                   <p className="text-[11px] text-slate-500">Please consult the front desk staff for assistance.</p>
                 </div>
@@ -4059,8 +4008,6 @@
               onRegisterAnother={() => navigateTo(`/q/${canonicalRouteSlug}`)}
               onOpenRxPage={(rxPath) => navigateTo(rxPath)}
               qrBaseUrl={qrBaseUrl}
-              clinicDashboardPath={clinicDashboardPath}
-              onBackToDashboard={handleBackToClinicDashboard}
             />
           );
         }
@@ -4075,8 +4022,6 @@
             onRegister={handleRegisterPatient}
             onViewExistingQueue={(tok) => navigateTo(`/queue/${canonicalCheckinSlug}?token=${String(tok).replace('#', '')}`)}
             qrBaseUrl={qrBaseUrl}
-            clinicDashboardPath={clinicDashboardPath}
-            onBackToDashboard={handleBackToClinicDashboard}
           />
         );
       }
@@ -4150,18 +4095,58 @@
 
       // ======================================================================
       // DOCTOR DASHBOARD & CONSOLE MODE (/clinic/:slug/dashboard, /dashboard)
+      // Strict Authentication Enforcement: Always redirect unauthenticated users to Login
       // ======================================================================
-      // Direct & Strict Tenant Routing: Dedicated clinic dashboard routes load directly!
-      if (!isClinicAuthed && !currentRoute.slug) {
+      const currentClinicSession = getActiveClinicDashboardSession();
+      const routeSlugCanon = canonicalSlug(currentRoute.slug);
+      const sessionSlugCanon = canonicalSlug(currentClinicSession?.slug);
+      const isAuthorizedClinicSession =
+        isSuperAdminAuthed ||
+        (isClinicAuthed && (!routeSlugCanon || !sessionSlugCanon || sessionSlugCanon === routeSlugCanon));
+
+      if (!isAuthorizedClinicSession) {
+        const loginTarget = currentRoute.slug ? `/clinic/${currentRoute.slug}/login` : '/login';
+        try {
+          if (typeof window !== 'undefined' && window.history && window.history.replaceState && window.location.pathname !== loginTarget) {
+            window.history.replaceState({}, '', loginTarget);
+          }
+        } catch (e) {}
+        if (currentRoute.slug) {
+          return (
+            <DedicatedClinicLoginView
+              clinicSlug={currentRoute.slug}
+              clinics={clinicsList}
+              doctors={doctorsList}
+              onLoginSuccess={(doc, clinic) => {
+                setActiveDoctor(doc);
+                setIsClinicAuthed(true);
+                setIsSuperAdminAuthed(false);
+                try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
+                const targetSlug = canonicalSlug((clinic && clinic.slug) || (doc && doc.clinicSlug) || currentRoute.slug) || currentRoute.slug;
+                saveClinicDashboardSession(targetSlug, doc);
+                navigateTo(`/clinic/${targetSlug}/dashboard`, { replace: true });
+              }}
+              onNavigateTo={navigateTo}
+            />
+          );
+        }
         return (
-          <ClinicLoginView
+          <UnifiedLoginView
             clinics={clinicsList}
             doctors={doctorsList}
-            onLoginSuccess={(doc, clinic) => {
+            onLoginSuccess={(doc, clinic, clinicSlug) => {
               setActiveDoctor(doc);
               setIsClinicAuthed(true);
-              saveClinicDashboardSession(clinic.slug, doc);
-              navigateTo(`/clinic/${clinic.slug}/dashboard`, { replace: true });
+              setIsSuperAdminAuthed(false);
+              try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
+              const targetSlug = canonicalSlug(clinicSlug || (clinic && clinic.slug) || (doc && doc.clinicSlug)) || 'dashboard';
+              saveClinicDashboardSession(targetSlug, doc);
+              navigateTo(`/clinic/${targetSlug}/dashboard`, { replace: true });
+            }}
+            onSuperAdminSuccess={() => {
+              setIsSuperAdminAuthed(true);
+              try { localStorage.setItem('goyoh_super_admin_authed', 'true'); } catch(e){}
+              navigateTo('/super-admin', { replace: true });
             }}
             onNavigateTo={navigateTo}
           />
@@ -6366,9 +6351,7 @@
       avgConsultationTime,
       onRegister,
       onViewExistingQueue,
-      qrBaseUrl,
-      clinicDashboardPath = null,
-      onBackToDashboard = null
+      qrBaseUrl
     }) {
       const [name, setName] = useState('');
       const [phone, setPhone] = useState('');
@@ -6444,25 +6427,12 @@
         <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between p-4 sm:p-6 font-sans selection:bg-teal-500 selection:text-slate-950">
           <header className="max-w-md w-full mx-auto flex items-center justify-between pb-3 border-b border-slate-800 gap-2">
             <div className="flex items-center space-x-2.5 min-w-0">
-              {clinicDashboardPath && onBackToDashboard && (
-                <button
-                  type="button"
-                  onClick={onBackToDashboard}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-teal-400 border border-slate-700 text-xs font-bold flex items-center space-x-1 transition cursor-pointer shrink-0 shadow-sm"
-                  title="Return to Clinic Dashboard"
-                >
-                  <span>←</span>
-                  <span>Dashboard</span>
-                </button>
-              )}
-              <div className="hidden sm:flex items-center space-x-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20 shrink-0">
-                  +
-                </div>
-                <div className="min-w-0">
-                  <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{doctor.clinicName}</h2>
-                  <p className="text-[10px] text-teal-400 font-semibold">Self-Service QR OPD Check-In</p>
-                </div>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20 shrink-0">
+                +
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{formatClinicName(doctor.clinicName)}</h2>
+                <p className="text-[10px] text-teal-400 font-semibold">Self-Service QR OPD Check-In</p>
               </div>
             </div>
             <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400 shrink-0">
@@ -6627,9 +6597,7 @@
       onResetToken,
       onRegisterAnother,
       onOpenRxPage = null,
-      qrBaseUrl,
-      clinicDashboardPath = null,
-      onBackToDashboard = null
+      qrBaseUrl
     }) {
       const [liveQueue, setLiveQueue] = useState(queue || []);
       const [lastSyncTime, setLastSyncTime] = useState(new Date());
@@ -6744,37 +6712,25 @@
         }
       };
 
-      const whatsappMessage = `🏥 GOYOH Health Connect - ${doctor.clinicName}\nHello! My live OPD Token is ${tokenDisplay} with ${formatDoctorName(doctor.doctorName, doctor.clinicName)}.\n\n🔴 Track live queue in real-time:\n${persistentUrl}`;
+      const cleanClinicBrand = formatClinicName(doctor?.clinicName);
+      const whatsappMessage = `🏥 GOYOH Health Connect - ${cleanClinicBrand}\nHello! My live OPD Token is ${tokenDisplay} with ${formatDoctorName(doctor.doctorName, cleanClinicBrand)}.\n\n🔴 Track live queue in real-time:\n${persistentUrl}`;
       const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(whatsappMessage)}`;
 
       return (
         <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between p-4 sm:p-6 font-sans selection:bg-teal-500 selection:text-slate-950">
           <header className="max-w-md w-full mx-auto flex items-center justify-between pb-3 border-b border-slate-800 gap-2">
             <div className="flex items-center space-x-2.5 min-w-0">
-              {clinicDashboardPath && onBackToDashboard && (
-                <button
-                  type="button"
-                  onClick={onBackToDashboard}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-teal-400 border border-slate-700 text-xs font-bold flex items-center space-x-1 transition cursor-pointer shrink-0 shadow-sm"
-                  title="Return to Clinic Dashboard"
-                >
-                  <span>←</span>
-                  <span>Dashboard</span>
-                </button>
-              )}
-              <div className="hidden sm:flex items-center space-x-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20 shrink-0">
-                  +
-                </div>
-                <div className="min-w-0">
-                  <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{doctor.clinicName}</h2>
-                  <p className="text-[10px] text-teal-400 font-semibold">{formatDoctorName(doctor.doctorName, doctor.clinicName)} • {doctor.roomNumber}</p>
-                </div>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-lg shadow-md shadow-teal-500/20 shrink-0">
+                +
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{cleanClinicBrand}</h2>
+                <p className="text-[10px] text-teal-400 font-semibold truncate">{formatDoctorName(doctor.doctorName, cleanClinicBrand)} • {doctor.roomNumber}</p>
               </div>
             </div>
-            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-teal-500/10 border border-teal-500/30 text-[10px] font-bold text-teal-400 shrink-0">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-              <span>LIVE SYNC</span>
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400 shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>LIVE OPD</span>
             </div>
           </header>
 

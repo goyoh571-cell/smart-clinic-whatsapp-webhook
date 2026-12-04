@@ -432,7 +432,8 @@ app.post(['/api/send-token-alert', '/send-token-alert'], async (req, res) => {
     const patientName = String(name || req.body.patientName || 'Patient').trim();
     const rawPhone = String(phone || req.body.mobileNumber || '').trim();
     const token = String(tokenNumber || req.body.token || '#1').trim();
-    const slug = String(clinicSlug || req.body.slug || 'apollo-clinic').trim();
+    const rawSlugInput = String(clinicSlug || req.body.slug || 'apollo-clinic').trim();
+    const slug = canonicalSlugServer(rawSlugInput) || rawSlugInput;
     const waitTime = String(estWaitTime || req.body.estimatedWaitTime || req.body.estimatedWaitMinutes || '10 mins').trim();
 
     if (!rawPhone || rawPhone.length < 5) {
@@ -440,8 +441,8 @@ app.post(['/api/send-token-alert', '/send-token-alert'], async (req, res) => {
     }
 
     const cleanRecipient = formatPhone(rawPhone);
-    const readableClinic = clinicName || slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-    const docName = doctorName || 'Consulting Physician';
+    const readableClinic = formatClinicNameServer(clinicName || slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
+    const docName = formatDoctorNameServer(doctorName || 'Consulting Physician', readableClinic);
     const room = roomNumber || 'Consultation Room 1';
     const cleanTokenNum = token.replace(/[^0-9]/g, '') || '1';
     const cleanWaitTime = waitTime.replace(/^~+/, '');
@@ -582,8 +583,8 @@ app.post(['/notifications/queue-checkin', '/api/notifications/queue-checkin'], a
     const targetPhone = phone || req.body.mobileNumber || WHATSAPP_TEST_NUMBER;
     const pName = String(patientName || name || 'Patient').trim();
     const tNum = String(tokenNumber || token || '#1').trim();
-    const cName = String(clinicName || (clinicSlug ? clinicSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : 'Clinic')).trim();
-    const dName = String(doctorName || 'Doctor').trim();
+    const cName = formatClinicNameServer(clinicName || (clinicSlug ? canonicalSlugServer(clinicSlug).replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : 'Clinic'));
+    const dName = formatDoctorNameServer(doctorName || 'Doctor', cName);
     const rNum = String(roomNumber || 'Consultation Room 1').trim();
     const wTime = String(estimatedWaitMinutes ? `${estimatedWaitMinutes} mins` : (estWaitTime || '10 mins')).replace(/^~+/, '').trim();
     const qAhead = String(waitingCount ?? 0);
@@ -640,7 +641,9 @@ app.post(['/notifications/prescription-dispatch', '/api/notifications/prescripti
     } = req.body;
 
     const targetPhone = phone || WHATSAPP_TEST_NUMBER;
-    const msg = `🏥 *${clinicName || 'GOYOH Health Connect'} • Official Digital Prescription*\n\nDear *${patientName || 'Patient'}*,\n\nYour consultation with *${doctorName || 'Doctor'}* is complete. Your verified prescription has been issued.\n\n🎫 *Token Ref:* ${tokenNumber || '#1'}\n💊 *Advice / Rx:* ${rxNotes ? rxNotes.slice(0, 300) : 'Standard medical instructions.'}\n\n📄 *Download Official PDF Prescription:*\n${pdfUrl || 'https://admin.goyoh.in'}\n\n_Wish you a speedy recovery!_`;
+    const cleanClinic = clinicName ? formatClinicNameServer(clinicName) : 'GOYOH Health Connect';
+    const cleanDoc = formatDoctorNameServer(doctorName || 'Doctor', clinicName || '');
+    const msg = `🏥 *${cleanClinic} • Official Digital Prescription*\n\nDear *${patientName || 'Patient'}*,\n\nYour consultation with *${cleanDoc}* is complete. Your verified prescription has been issued.\n\n🎫 *Token Ref:* ${tokenNumber || '#1'}\n💊 *Advice / Rx:* ${rxNotes ? rxNotes.slice(0, 300) : 'Standard medical instructions.'}\n\n📄 *Download Official PDF Prescription:*\n${pdfUrl || 'https://admin.goyoh.in'}\n\n_Wish you a speedy recovery!_`;
 
     const result = await sendMetaWhatsAppMessage({
       to: targetPhone,
@@ -789,6 +792,29 @@ function getSlugVariantsServer(rawSlug) {
   return Array.from(new Set([s, s.toLowerCase(), normalized, s.toLowerCase().replace(/[-_]+/g, ' ').trim(), `dr-${normalized}`, normalized.replace(/^dr-/, '')].filter(Boolean)));
 }
 
+function formatClinicNameServer(rawClinicName) {
+  if (rawClinicName === null || rawClinicName === undefined) return 'Smart Clinic';
+  let cleaned = String(rawClinicName)
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:goyoh(?:\s+health\s+connect)?\s*[-–—:|]+\s*)+/i, '')
+    .trim();
+  if (!cleaned) return 'Smart Clinic';
+  const segs = cleaned.split(/\s*[-–—|]\s*/).map((s) => s.trim()).filter(Boolean);
+  if (segs.length === 2 && segs[0].toLowerCase() === segs[1].toLowerCase()) {
+    cleaned = segs[0];
+  } else {
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length >= 2 && words.length % 2 === 0) {
+      const half = words.length / 2;
+      if (words.slice(0, half).join(' ').toLowerCase() === words.slice(half).join(' ').toLowerCase()) {
+        cleaned = words.slice(0, half).join(' ');
+      }
+    }
+  }
+  return cleaned;
+}
+
 function formatDoctorNameServer(rawName, clinicName = '') {
   if (rawName === null || rawName === undefined) return 'Doctor';
   const trimmed = String(rawName).trim().replace(/\s+/g, ' ');
@@ -803,14 +829,16 @@ function formatDoctorNameServer(rawName, clinicName = '') {
   let body = stripDr(trimmed);
   if (!body) return 'Doctor';
 
-  const rawClinic = String(clinicName || '').trim().replace(/\s+/g, ' ');
-  if (rawClinic) {
-    const clinicVariants = Array.from(new Set([rawClinic, stripDr(rawClinic)].filter((v) => v && v.length >= 2)))
+  const rawClinic = clinicName ? formatClinicNameServer(clinicName) : '';
+  if (clinicName && rawClinic) {
+    const baseNoSuffix = rawClinic.replace(/\s+(?:clinic|hospital|care|centre|center|diagnostics|polyclinic)$/i, '').trim();
+    const clinicVariants = Array.from(new Set([rawClinic, stripDr(rawClinic), baseNoSuffix, stripDr(baseNoSuffix), String(clinicName).trim()].filter((v) => v && v.length >= 2)))
       .sort((a, b) => b.length - a.length);
     for (const cv of clinicVariants) {
       const escaped = cv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`(?:\\(\\s*${escaped}\\s*\\)|(?:^|[\\s\\-–—|,/]+)${escaped}(?=$|[\\s\\-–—|,/]+))`, 'gi');
-      const cand = stripDr(body.replace(regex, ' ').replace(/^[\s\-–—|,/(]+|[\s\-–—|,/)]+$/g, '').replace(/\s+/g, ' ').trim());
+      const pattern = `(?:\\(\\s*${escaped}(?:\\s+(?:clinic|hospital|care|centre|center|diagnostics|polyclinic))?\\s*\\)|(?:^|[\\s\\-–—|,/]+)${escaped}(?:\\s+(?:clinic|hospital|care|centre|center|diagnostics|polyclinic))?(?=$|[\\s\\-–—|,/)\\]]+))`;
+      if (!new RegExp(pattern, 'i').test(body)) continue;
+      const cand = stripDr(body.replace(new RegExp(pattern, 'gi'), ' ').replace(/^[\s\-–—|,/(]+|[\s\-–—|,/)]+$/g, '').replace(/\s+/g, ' ').trim());
       if (cand) { body = cand; break; }
     }
   }
@@ -843,7 +871,7 @@ function formatAgeGenderServer(age, gender) {
 
 function buildPrescriptionPdfBuffer({ clinic, doctor, token, slug, tokenId }) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const clinicName = clinic?.name || doctor?.clinicName || 'Smart Clinic';
+  const clinicName = formatClinicNameServer(clinic?.name || doctor?.clinicName || 'Smart Clinic');
   const docName = formatDoctorNameServer(doctor?.doctorName || clinic?.ownerName || 'Doctor', clinicName);
   const qualifications = doctor?.qualifications || 'MBBS, MD';
   const specialization = doctor?.specialization || 'Physician';
