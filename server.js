@@ -5,6 +5,7 @@
 // ============================================================================
 
 const express = require('express');
+const { jsPDF } = require('jspdf');
 
 let admin = null;
 try {
@@ -717,6 +718,400 @@ app.post(['/api/super-admin/login', '/super-admin/login'], async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ success: false, error: `Authentication service error: ${error.message}` });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// 8. DIRECT SERVER-SIDE PRESCRIPTION PDF ENDPOINTS (/api/prescription/pdf/:slug/:tokenId)
+//    Returns binary application/pdf directly (works in WhatsApp Android/iOS WebView without blob: URLs)
+// ----------------------------------------------------------------------------
+function decodeFirestoreValue(val) {
+  if (!val || typeof val !== 'object') return val;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue.values) ? val.arrayValue.values.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in val) {
+    const out = {};
+    const fields = val.mapValue.fields || {};
+    for (const [k, v] of Object.entries(fields)) out[k] = decodeFirestoreValue(v);
+    return out;
+  }
+  return null;
+}
+
+function decodeFirestoreDoc(doc) {
+  if (!doc || !doc.fields) return null;
+  const docId = doc.name ? doc.name.split('/').pop() : '';
+  const data = { docId };
+  for (const [k, v] of Object.entries(doc.fields)) {
+    data[k] = decodeFirestoreValue(v);
+  }
+  return data;
+}
+
+async function firestoreRunQuery(structuredQuery) {
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents:runQuery`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery })
+  });
+  if (!resp.ok) return [];
+  const rows = await resp.json().catch(() => []);
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => (r.document ? decodeFirestoreDoc(r.document) : null)).filter(Boolean);
+}
+
+async function firestoreGetDoc(collectionId, docId) {
+  if (!docId) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`;
+  const resp = await fetch(url);
+  if (!resp.ok) return null;
+  const doc = await resp.json().catch(() => null);
+  return doc && doc.fields ? decodeFirestoreDoc(doc) : null;
+}
+
+function canonicalSlugServer(raw) {
+  if (!raw) return '';
+  return String(raw).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+}
+
+function getSlugVariantsServer(rawSlug) {
+  const s = String(rawSlug || '').trim();
+  if (!s) return [];
+  const normalized = canonicalSlugServer(s);
+  return Array.from(new Set([s, s.toLowerCase(), normalized, s.toLowerCase().replace(/[-_]+/g, ' ').trim(), `dr-${normalized}`, normalized.replace(/^dr-/, '')].filter(Boolean)));
+}
+
+function formatDoctorNameServer(rawName, clinicName = '') {
+  if (rawName === null || rawName === undefined) return 'Doctor';
+  const trimmed = String(rawName).trim().replace(/\s+/g, ' ');
+  if (!trimmed || /^(?:dr\.?\s*)+$/i.test(trimmed)) return 'Doctor';
+  const stripDr = (val) => {
+    let s = String(val || '').trim();
+    while (/^dr(?:\.(?=\s|$|[a-z0-9])|\s+)/i.test(s)) {
+      s = s.replace(/^dr(?:\.\s*|\s+)/i, '').trim();
+    }
+    return s;
+  };
+  let body = stripDr(trimmed);
+  if (!body) return 'Doctor';
+
+  const rawClinic = String(clinicName || '').trim().replace(/\s+/g, ' ');
+  if (rawClinic) {
+    const clinicVariants = Array.from(new Set([rawClinic, stripDr(rawClinic)].filter((v) => v && v.length >= 2)))
+      .sort((a, b) => b.length - a.length);
+    for (const cv of clinicVariants) {
+      const escaped = cv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(?:\\(\\s*${escaped}\\s*\\)|(?:^|[\\s\\-–—|,/]+)${escaped}(?=$|[\\s\\-–—|,/]+))`, 'gi');
+      const cand = stripDr(body.replace(regex, ' ').replace(/^[\s\-–—|,/(]+|[\s\-–—|,/)]+$/g, '').replace(/\s+/g, ' ').trim());
+      if (cand) { body = cand; break; }
+    }
+  }
+
+  const words = body.split(/\s+/).filter((w) => w && !/^dr\.?$/i.test(w));
+  if (words.length >= 2 && words.length % 2 === 0) {
+    const h = words.length / 2;
+    if (words.slice(0, h).join(' ').toLowerCase() === words.slice(h).join(' ').toLowerCase()) {
+      body = words.slice(0, h).join(' ');
+    }
+  }
+  body = stripDr(body);
+  if (!body) return 'Doctor';
+  if (/^(doctor|attending physician)$/i.test(body)) return body.charAt(0).toUpperCase() + body.slice(1);
+  const titled = body.split(' ').filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  return `Dr. ${titled}`;
+}
+
+function formatAgeGenderServer(age, gender) {
+  const cleanAge = (age !== undefined && age !== null && String(age).trim() !== '' && String(age).trim() !== '—') ? String(age).trim() : '';
+  const cleanGender = (gender !== undefined && gender !== null && String(gender).trim() !== '' && String(gender).trim() !== '—') ? String(gender).trim() : '';
+  if (cleanAge && cleanGender) {
+    const ageDisplay = /yrs|years|yr|y$/i.test(cleanAge) ? cleanAge : `${cleanAge} Yrs`;
+    return `${ageDisplay} / ${cleanGender}`;
+  }
+  if (cleanAge) return /yrs|years|yr|y$/i.test(cleanAge) ? cleanAge : `${cleanAge} Yrs`;
+  if (cleanGender) return cleanGender;
+  return '—';
+}
+
+function buildPrescriptionPdfBuffer({ clinic, doctor, token, slug, tokenId }) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const clinicName = clinic?.name || doctor?.clinicName || 'Smart Clinic';
+  const docName = formatDoctorNameServer(doctor?.doctorName || clinic?.ownerName || 'Doctor', clinicName);
+  const qualifications = doctor?.qualifications || 'MBBS, MD';
+  const specialization = doctor?.specialization || 'Physician';
+  const regNo = doctor?.regNo || 'N/A';
+  const phone = doctor?.phone || clinic?.phone || 'N/A';
+  const address = doctor?.clinicAddress || clinic?.address || '';
+  const canonicalClinicSlug = canonicalSlugServer(clinic?.slug || doctor?.clinicSlug || slug) || slug || 'clinic';
+
+  const patientObj = token?.patient || {};
+  const patientName = patientObj.name || token?.patientName || token?.name || 'Patient';
+  const patientPhone = patientObj.phone || token?.phone || 'N/A';
+  const patientAge = patientObj.age ?? token?.patientAge ?? token?.age ?? '';
+  const patientGender = patientObj.gender ?? token?.patientGender ?? token?.gender ?? '';
+  const rawTokNum = token?.tokenNumber || tokenId || '1';
+  const tokenNumDisplay = String(rawTokNum).startsWith('#') ? String(rawTokNum) : `#${rawTokNum}`;
+  const complaint = token?.complaint || token?.chiefComplaint || patientObj.complaint || '';
+  const templateName = token?.templateName || 'Standard Prescription';
+  const rxNotes = token?.rxNotes || token?.rxText || 'Consultation Completed';
+
+  // Header accent bar
+  doc.setFillColor(13, 148, 136);
+  doc.rect(0, 0, 210, 6, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(22);
+  doc.setTextColor(15, 23, 42);
+  doc.text(String(clinicName).toUpperCase(), 14, 18);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${docName}${qualifications ? '  |  ' + qualifications : ''}`, 14, 26);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  doc.text(specialization, 14, 32);
+
+  doc.setFontSize(8.5);
+  doc.text(`Reg. No: ${regNo}   |   Ph: ${phone}`, 196, 20, { align: 'right' });
+  if (address) {
+    const addrLines = doc.splitTextToSize(String(address), 90);
+    doc.text(addrLines, 196, 26, { align: 'right' });
+  }
+
+  doc.setDrawColor(13, 148, 136);
+  doc.setLineWidth(0.8);
+  doc.line(14, 38, 196, 38);
+
+  // 3-Column Patient Metadata Box
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(14, 42, 182, 26, 2, 2, 'F');
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.2);
+  doc.roundedRect(14, 42, 182, 26, 2, 2, 'S');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  const pNameStr = `Patient: ${patientName}`;
+  doc.text(pNameStr, 18, 50);
+  const pNameW = doc.getTextWidth(pNameStr);
+
+  const agLabel = 'Age / Gender: ';
+  const agVal = formatAgeGenderServer(patientAge, patientGender);
+  doc.setFontSize(9.5);
+  const agLabelW = doc.getTextWidth(agLabel);
+  doc.setFont('helvetica', 'normal');
+  const agValW = doc.getTextWidth(agVal);
+  const safeCol2X = Math.max(105 - (agLabelW + agValW) / 2, 18 + pNameW + 4);
+  doc.setFont('helvetica', 'bold');
+  doc.text(agLabel, safeCol2X, 50);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(51, 65, 85);
+  doc.text(agVal, safeCol2X + agLabelW, 50);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Token: ${tokenNumDisplay}`, 192, 50, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Phone: ${patientPhone}`, 18, 57);
+  const dateSource = token?.consultationEndTime || token?.createdAt;
+  const rxDateStr = dateSource
+    ? new Date(dateSource).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+    : new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  doc.text(`Date: ${rxDateStr}`, 192, 57, { align: 'right' });
+
+  if (complaint) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Chief Complaint: ${complaint}`, 18, 63.5);
+  }
+
+  // Rx Section
+  doc.setFont('times', 'bolditalic');
+  doc.setFontSize(26);
+  doc.setTextColor(13, 148, 136);
+  doc.text('Rx', 14, 80);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Medications & Clinical Advice  (${templateName})`, 30, 79);
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(14, 83, 196, 83);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(30, 41, 59);
+  const lines = doc.splitTextToSize(String(rxNotes), 178);
+  doc.text(lines, 18, 92);
+
+  // Signature + Seal
+  const sigBoxY = 240;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.4);
+  doc.line(130, sigBoxY, 190, sigBoxY);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(docName, 160, sigBoxY + 5, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  if (qualifications) doc.text(qualifications, 160, sigBoxY + 9, { align: 'center' });
+  doc.text(specialization, 160, sigBoxY + 13, { align: 'center' });
+  doc.text(`Reg. No: ${regNo}`, 160, sigBoxY + 17, { align: 'center' });
+
+  doc.setDrawColor(13, 148, 136);
+  doc.setLineWidth(0.4);
+  doc.circle(25, sigBoxY, 14, 'S');
+  doc.setFontSize(6);
+  doc.setTextColor(13, 148, 136);
+  doc.text('CLINIC', 25, sigBoxY - 2, { align: 'center' });
+  doc.text('SEAL', 25, sigBoxY + 2, { align: 'center' });
+
+  // Footer
+  doc.setFillColor(240, 253, 250);
+  doc.rect(0, 277, 210, 20, 'F');
+  doc.setDrawColor(204, 251, 241);
+  doc.line(0, 277, 210, 277);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(13, 148, 136);
+  doc.text('SMART CLINIC OS  •  VERIFIED DIGITAL PRESCRIPTION', 105, 283, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Date: ${rxDateStr}   |   Clinic ID: ${canonicalClinicSlug}`, 105, 288, { align: 'center' });
+  doc.text('This prescription is digitally signed and valid under Telemedicine & Healthcare Practice Guidelines.', 105, 293, { align: 'center' });
+
+  const buffer = Buffer.from(doc.output('arraybuffer'));
+  const cleanPName = String(patientName).replace(/[^a-zA-Z0-9]/g, '_') || 'Patient';
+  const cleanTNum = String(tokenNumDisplay).replace('#', '') || 'Rx';
+  const filename = token?.rxFilename || `Rx_${cleanPName}_${cleanTNum}.pdf`;
+  return { buffer, filename };
+}
+
+async function resolvePrescriptionData(slugParam, tokenIdParam, query = {}) {
+  const variants = getSlugVariantsServer(slugParam);
+  const canon = canonicalSlugServer(slugParam);
+
+  let clinic = null;
+  if (canon) {
+    clinic = await firestoreGetDoc('clinics', canon).catch(() => null);
+    if (!clinic && variants.length > 0) {
+      const clinicHits = await firestoreRunQuery({
+        from: [{ collectionId: 'clinics' }],
+        where: { fieldFilter: { field: { fieldPath: 'slug' }, op: 'IN', value: { arrayValue: { values: variants.slice(0, 10).map((s) => ({ stringValue: s })) } } } },
+        limit: 1
+      }).catch(() => []);
+      if (clinicHits.length > 0) clinic = clinicHits[0];
+    }
+  }
+
+  const effectiveSlug = canonicalSlugServer(clinic?.slug || slugParam) || slugParam;
+  const searchVariants = getSlugVariantsServer(effectiveSlug);
+
+  let doctor = null;
+  if (effectiveSlug) {
+    doctor = await firestoreGetDoc('doctors', `doc_${effectiveSlug}`).catch(() => null);
+    if (!doctor && searchVariants.length > 0) {
+      const docHits = await firestoreRunQuery({
+        from: [{ collectionId: 'doctors' }],
+        where: { fieldFilter: { field: { fieldPath: 'clinicSlug' }, op: 'IN', value: { arrayValue: { values: searchVariants.slice(0, 10).map((s) => ({ stringValue: s })) } } } },
+        limit: 1
+      }).catch(() => []);
+      if (docHits.length > 0) doctor = docHits[0];
+    }
+  }
+
+  const cleanTok = String(tokenIdParam || '').replace('#', '').trim();
+  let token = null;
+  if (cleanTok) {
+    token = await firestoreGetDoc('queues', `${effectiveSlug}_${cleanTok}`).catch(() => null);
+    if (!token && searchVariants.length > 0) {
+      const qHits = await firestoreRunQuery({
+        from: [{ collectionId: 'queues' }],
+        where: { fieldFilter: { field: { fieldPath: 'clinicSlug' }, op: 'IN', value: { arrayValue: { values: searchVariants.slice(0, 10).map((s) => ({ stringValue: s })) } } } }
+      }).catch(() => []);
+      token = qHits.find((t) =>
+        String(t.id) === cleanTok ||
+        String(t.docId) === cleanTok ||
+        String(t.tokenNumber || '').replace('#', '').trim() === cleanTok
+      ) || null;
+    }
+  }
+
+  // Fallback support from query if token hasn't synced yet
+  if (!token && (query.rxNotes || query.patientName)) {
+    token = {
+      id: cleanTok || '1',
+      tokenNumber: `#${cleanTok || '1'}`,
+      rxNotes: query.rxNotes || '',
+      templateName: query.templateName || 'Standard Prescription',
+      patient: {
+        name: query.patientName || 'Patient',
+        phone: query.patientPhone || '',
+        age: query.age || '',
+        gender: query.gender || ''
+      }
+    };
+  }
+
+  return { clinic, doctor, token, effectiveSlug };
+}
+
+app.get(['/api/prescription/pdf/:slug/:tokenId', '/api/prescription/download'], async (req, res) => {
+  try {
+    const slugParam = req.params.slug || req.query.clinic || req.query.clinicSlug || req.query.slug || '';
+    const tokenIdParam = req.params.tokenId || req.query.tokenId || req.query.token || '';
+    if (!slugParam || !tokenIdParam) {
+      return res.status(400).json({ error: 'Clinic slug and token identifier are required.' });
+    }
+
+    const { clinic, doctor, token, effectiveSlug } = await resolvePrescriptionData(slugParam, tokenIdParam, req.query || {});
+    if (!token) {
+      return res.status(404).json({ error: 'Prescription record not found for this token.' });
+    }
+
+    const { buffer, filename } = buildPrescriptionPdfBuffer({
+      clinic,
+      doctor,
+      token,
+      slug: effectiveSlug,
+      tokenId: tokenIdParam
+    });
+
+    const isInline = req.query.disposition === 'inline' || req.query.inline === 'true' || req.query.view === 'true';
+    const disposition = isInline ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename.replace(/"/g, '')}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.status(200).send(buffer);
+  } catch (err) {
+    console.error('[PDF Generation Error]:', err);
+    return res.status(500).json({ error: `Failed to generate prescription PDF: ${err.message}` });
   }
 });
 

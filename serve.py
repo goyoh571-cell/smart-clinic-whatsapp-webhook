@@ -468,15 +468,20 @@ class SPAHandler(http.server.SimpleHTTPRequestHandler):
         if (
             clean_path == '/api/prescription/download' or
             clean_path.startswith('/api/prescription/download/') or
+            re.match(r'^/api/prescription/pdf/([^/]+)/([^/]+)$', clean_path) or
             re.match(r'^/api/clinics/([^/]+)/prescription/([^/]+)/pdf$', clean_path) or
             re.match(r'^/api/prescription/([^/]+)/download$', clean_path)
         ):
             token_id_param = query_params.get('token', [''])[0] or query_params.get('tokenId', [''])[0]
             clinic_param = query_params.get('clinic', [''])[0] or query_params.get('clinicSlug', [''])[0] or query_params.get('clinicId', [''])[0]
 
+            m_pdf_rx = re.match(r'^/api/prescription/pdf/([^/]+)/([^/]+)$', clean_path)
             m_clinic_rx = re.match(r'^/api/clinics/([^/]+)/prescription/([^/]+)/pdf$', clean_path)
             m_single_rx = re.match(r'^/api/prescription/([^/]+)/download$', clean_path)
-            if m_clinic_rx:
+            if m_pdf_rx:
+                clinic_param = clinic_param or urllib.parse.unquote(m_pdf_rx.group(1))
+                token_id_param = token_id_param or urllib.parse.unquote(m_pdf_rx.group(2))
+            elif m_clinic_rx:
                 clinic_param = clinic_param or m_clinic_rx.group(1)
                 token_id_param = token_id_param or m_clinic_rx.group(2)
             elif m_single_rx:
