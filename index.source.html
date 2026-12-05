@@ -1624,6 +1624,84 @@
       }
     ];
 
+    // Helper: Active Doctor & Multi-Doctor Queue Helpers
+    function isDoctorActiveRecord(doc) {
+      if (!doc || !doc.doctorName) return false;
+      if (doc.isActive === false) return false;
+      const st = String(doc.status || 'active').trim().toLowerCase();
+      return st !== 'inactive' && st !== 'deleted' && st !== 'archived';
+    }
+
+    function doctorBelongsToClinic(doc, clinic) {
+      if (!doc || !clinic) return false;
+      const cid = clinic.clinicId ? String(clinic.clinicId).trim().toLowerCase() : '';
+      const docCid = doc.clinicId ? String(doc.clinicId).trim().toLowerCase() : '';
+      if (cid && docCid && cid === docCid) return true;
+
+      const cSlugCanon = canonicalSlug(clinic.slug || '');
+      const cAliasCanon = canonicalSlug(clinic.alias || '');
+      const docSlugCanon = canonicalSlug(doc.clinicSlug || '');
+      if (docSlugCanon && cSlugCanon && docSlugCanon === cSlugCanon) return true;
+      if (docSlugCanon && cAliasCanon && docSlugCanon === cAliasCanon) return true;
+
+      const cName = clinic.name ? clinic.name.trim().toLowerCase() : '';
+      const docCName = doc.clinicName ? doc.clinicName.trim().toLowerCase() : '';
+      if (cName && docCName && cName === docCName) return true;
+      return false;
+    }
+
+    function getActiveClinicDoctors(doctors, clinic, fallbackDoctor = null) {
+      const source = Array.isArray(doctors) ? doctors : [];
+      const matched = [];
+      const seenIds = new Set();
+      source.forEach(d => {
+        if (!isDoctorActiveRecord(d)) return;
+        if (clinic && !doctorBelongsToClinic(d, clinic)) return;
+        const key = String(d.id || d.doctorId || `${d.doctorName || ''}:${d.roomNumber || ''}`).trim();
+        if (!seenIds.has(key)) {
+          seenIds.add(key);
+          matched.push(d);
+        }
+      });
+      if (matched.length > 0) return matched;
+      if (fallbackDoctor && isDoctorActiveRecord(fallbackDoctor)) return [fallbackDoctor];
+      return fallbackDoctor ? [fallbackDoctor] : [];
+    }
+
+    function tokenMatchesDoctor(token, activeDoc, clinicDoctors = []) {
+      if (!token || !activeDoc) return true;
+      const activeIds = new Set([activeDoc.id, activeDoc.doctorId].filter(Boolean).map(v => String(v)));
+      if (token.doctorId) {
+        return activeIds.has(String(token.doctorId));
+      }
+      if (token.doctorName && activeDoc.doctorName) {
+        const tokDoc = formatDoctorName(token.doctorName).toLowerCase();
+        const curDoc = formatDoctorName(activeDoc.doctorName).toLowerCase();
+        if (tokDoc && curDoc) return tokDoc === curDoc;
+      }
+      // Legacy tokens created without doctorId belong only to the clinic's primary (first) doctor
+      const activeClinicDocs = Array.isArray(clinicDoctors) ? clinicDoctors : [];
+      if (activeClinicDocs.length <= 1) return true;
+      return activeIds.has(String(activeClinicDocs[0]?.id || activeClinicDocs[0]?.doctorId || ''));
+    }
+
+    function getDoctorWaitingCount(queue, doctor, clinicDoctors = []) {
+      const list = Array.isArray(queue) ? queue : [];
+      return list.filter(t => t && t.status === 'WAITING' && tokenMatchesDoctor(t, doctor, clinicDoctors)).length;
+    }
+
+    function getSelectedDoctorIdFromUrl() {
+      try {
+        if (typeof window === 'undefined') return null;
+        const hash = window.location.hash || '';
+        const searchStr = window.location.search || (hash.includes('?') ? '?' + hash.split('?')[1] : '');
+        const params = new URLSearchParams(searchStr);
+        return params.get('doctor') || params.get('doctorId') || null;
+      } catch (e) {
+        return null;
+      }
+    }
+
     // Helper: Strict Tenant Resolution
     function resolveClinicAndDoctor(routeSlug, clinics, doctors) {
       let matchedClinic = null;
@@ -2817,24 +2895,34 @@
           }
         };
 
+        const getQueryDoctor = () => {
+          try {
+            const searchStr = window.location.search || (hash.includes('?') ? '?' + hash.split('?')[1] : '');
+            const params = new URLSearchParams(searchStr);
+            return params.get('doctor') || params.get('doctorId') || null;
+          } catch(e) {
+            return null;
+          }
+        };
+
         // QR Landing & Registration Flow: /checkin/:clinicId
         if (path.startsWith('/checkin/')) {
           const slug = path.replace(/^\/checkin\//, '').split('/')[0].split('?')[0];
-          return { mode: 'mobile_checkin', slug, queryToken: null };
+          return { mode: 'mobile_checkin', slug, queryToken: null, queryDoctor: getQueryDoctor() };
         }
         if (hash.startsWith('#/checkin/')) {
           const slug = hash.replace(/^#\/checkin\//, '').split('?')[0];
-          return { mode: 'mobile_checkin', slug, queryToken: null };
+          return { mode: 'mobile_checkin', slug, queryToken: null, queryDoctor: getQueryDoctor() };
         }
 
         // Live Queue View: /queue/:clinicId?token=XX
         if (path.startsWith('/queue/')) {
           const slug = path.replace(/^\/queue\//, '').split('/')[0].split('?')[0];
-          return { mode: 'mobile_queue', slug, queryToken: getQueryToken() };
+          return { mode: 'mobile_queue', slug, queryToken: getQueryToken(), queryDoctor: getQueryDoctor() };
         }
         if (hash.startsWith('#/queue/')) {
           const slug = hash.replace(/^#\/queue\//, '').split('?')[0];
-          return { mode: 'mobile_queue', slug, queryToken: getQueryToken() };
+          return { mode: 'mobile_queue', slug, queryToken: getQueryToken(), queryDoctor: getQueryDoctor() };
         }
 
         // Dedicated Public Prescription View & PDF Route: /rx/:slug/:tokenId
@@ -2855,12 +2943,14 @@
         if (path.startsWith('/q/')) {
           const slug = path.replace('/q/', '').split('/')[0].split('?')[0];
           const tok = getQueryToken();
-          return tok ? { mode: 'mobile_queue', slug, queryToken: tok } : { mode: 'mobile_checkin', slug, queryToken: null };
+          const qDoc = getQueryDoctor();
+          return tok ? { mode: 'mobile_queue', slug, queryToken: tok, queryDoctor: qDoc } : { mode: 'mobile_checkin', slug, queryToken: null, queryDoctor: qDoc };
         }
         if (hash.startsWith('#/q/')) {
           const slug = hash.replace('#/q/', '').split('?')[0];
           const tok = getQueryToken();
-          return tok ? { mode: 'mobile_queue', slug, queryToken: tok } : { mode: 'mobile_checkin', slug, queryToken: null };
+          const qDoc = getQueryDoctor();
+          return tok ? { mode: 'mobile_queue', slug, queryToken: tok, queryDoctor: qDoc } : { mode: 'mobile_checkin', slug, queryToken: null, queryDoctor: qDoc };
         }
         // Independent Clinic Routing: /clinic/:slug/dashboard, /clinic/:slug/login, /clinic/:slug
         if (path.startsWith('/clinic/')) {
@@ -3075,11 +3165,42 @@
               const data = doc.data() || {};
               list.push({ id: doc.id, docId: doc.id, ...data, slug: data.slug || doc.id });
             });
-            // Update clinicsList directly from live Firestore collection truth
-            setClinicsList(list);
-            try {
-              localStorage.setItem('smart_clinic_saas_clinics', JSON.stringify(list));
-            } catch (e) {}
+            if (list.length === 0 && snapshot?.metadata?.fromCache) {
+              return;
+            }
+            if (snapshot?.metadata?.fromCache) {
+              setClinicsList(prev => {
+                const map = new Map();
+                (prev || []).forEach(c => {
+                  const key = canonicalSlug(c.slug || c.docId || c.id) || String(c.id || '');
+                  if (key) map.set(key, c);
+                });
+                list.forEach(c => {
+                  const key = canonicalSlug(c.slug || c.docId || c.id) || String(c.id || '');
+                  const existing = map.get(key) || {};
+                  map.set(key, { ...existing, ...c });
+                });
+                const merged = Array.from(map.values());
+                try { localStorage.setItem('smart_clinic_saas_clinics', JSON.stringify(merged)); } catch (e) {}
+                return merged;
+              });
+              return;
+            }
+            // Update clinicsList directly from live Firestore server truth (preserving local fields if server doc was partial)
+            setClinicsList(prev => {
+              const prevByKey = new Map();
+              (prev || []).forEach(c => {
+                const k = canonicalSlug(c.slug || c.docId || c.id) || String(c.id || '');
+                if (k) prevByKey.set(k, c);
+              });
+              const merged = list.map(c => {
+                const k = canonicalSlug(c.slug || c.docId || c.id) || String(c.id || '');
+                const old = prevByKey.get(k);
+                return (old && !c.name && old.name) ? { ...old, ...c } : c;
+              });
+              try { localStorage.setItem('smart_clinic_saas_clinics', JSON.stringify(merged)); } catch (e) {}
+              return merged;
+            });
           },
           (err) => console.warn('[Firestore Clinics Sync Warning]:', err)
         );
@@ -3089,8 +3210,33 @@
             const list = [];
             snapshot.forEach(doc => {
               const data = doc.data() || {};
-              list.push({ id: doc.id, docId: doc.id, ...data });
+              list.push({
+                id: data.id ? String(data.id) : doc.id,
+                docId: doc.id,
+                doctorId: data.doctorId || data.id || doc.id,
+                isActive: data.isActive !== false,
+                status: data.status || 'active',
+                ...data,
+                clinicSlug: data.clinicSlug ? (canonicalSlug(data.clinicSlug) || data.clinicSlug) : data.clinicSlug
+              });
             });
+            if (list.length === 0 && snapshot?.metadata?.fromCache) {
+              return;
+            }
+            if (snapshot?.metadata?.fromCache) {
+              setDoctorsList(prev => {
+                const map = new Map();
+                (prev || []).forEach(d => { if (d && d.id) map.set(String(d.id), d); });
+                list.forEach(d => {
+                  const k = String(d.id || d.docId);
+                  map.set(k, { ...(map.get(k) || {}), ...d });
+                });
+                const merged = Array.from(map.values());
+                try { localStorage.setItem('smart_clinic_saas_doctors', JSON.stringify(merged)); } catch (e) {}
+                return merged;
+              });
+              return;
+            }
             setDoctorsList(list);
             try {
               localStorage.setItem('smart_clinic_saas_doctors', JSON.stringify(list));
@@ -3264,16 +3410,8 @@
 
       // Strict Clinic Isolation: doctors belonging ONLY to activeDoctorClinic
       const clinicDoctors = useMemo(() => {
-        const cid = activeDoctorClinic?.clinicId;
-        const cslug = activeDoctorClinic?.slug;
-        const calias = activeDoctorClinic?.alias;
-        return doctorsList.filter(d => 
-          (cid && d.clinicId === cid) ||
-          (cslug && d.clinicSlug === cslug) ||
-          (calias && d.clinicSlug === calias) ||
-          (d.clinicName && activeDoctorClinic?.name && d.clinicName.toLowerCase() === activeDoctorClinic.name.toLowerCase())
-        );
-      }, [doctorsList, activeDoctorClinic]);
+        return getActiveClinicDoctors(doctorsList, activeDoctorClinic, activeDoctor);
+      }, [doctorsList, activeDoctorClinic, activeDoctor]);
 
       // Tenant Max Doctor Seats Allocation & Doctor Management Button Visibility
       const maxSeats = useMemo(() => {
@@ -3349,10 +3487,14 @@
 
       const publicPatientClinic = publicPatientResolution.clinic;
       const publicPatientDoctor = publicPatientResolution.doctor;
+      const publicClinicDoctors = useMemo(() => {
+        return getActiveClinicDoctors(doctorsList, publicPatientClinic, publicPatientDoctor);
+      }, [doctorsList, publicPatientClinic, publicPatientDoctor]);
 
       const [doctorViewTab, setDoctorViewTab] = useState('doctor');
       const [doctorModalTab, setDoctorModalTab] = useState('list'); // 'list' | 'add'
       const [showAuthModal, setShowAuthModal] = useState(false);
+      const [qrModalDoctorId, setQrModalDoctorId] = useState('');
 
       
       const isCurrentClinicSuspended = activeDoctorClinic?.status === 'SUSPENDED';
@@ -3411,9 +3553,12 @@
 
         const newDoctor = {
           id: `doc_${slug}`,
+          docId: `doc_${slug}`,
+          doctorId: `doc_${slug}`,
           email: newClinicData.email,
           doctorName: newClinicData.ownerName,
           specialization: 'Lead Physician & Clinic Admin',
+          specialty: 'Lead Physician & Clinic Admin',
           roomNumber: 'Consultation Room 1',
           clinicName: newClinicData.name,
           clinicAddress: newClinicData.address,
@@ -3425,6 +3570,8 @@
           regNo: `KMC-${Math.floor(10000 + Math.random() * 90000)}`,
           doctorSeats: planDetails.doctorSeats,
           subscriptionPlan: planDetails.plan,
+          isActive: true,
+          status: 'active',
           createdAt: new Date().toISOString()
         };
 
@@ -4081,7 +4228,11 @@
         return publicPatientDoctor.avgConsultationTime || 8.0;
       }, [publicQueue, publicDurations, publicPatientDoctor]);
 
-      const activeToken = currentQueue.find(t => t.status === 'IN_CONSULTATION') || null;
+      const doctorQueue = useMemo(() => {
+        return (currentQueue || []).filter(t => tokenMatchesDoctor(t, activeDoctor, clinicDoctors));
+      }, [currentQueue, activeDoctor, clinicDoctors]);
+
+      const activeToken = doctorQueue.find(t => t.status === 'IN_CONSULTATION') || null;
 
       // Real-Time Background Queue Polling for Active Clinic (Every 3 seconds background auto-refresh)
       useEffect(() => {
@@ -4257,7 +4408,7 @@
           setClinicDurations(prev => ({ ...prev, [doctorSlug]: newDurations, [rawDoctorSlug]: newDurations }));
         }
 
-        const waitingTokens = currentQ.filter(t => t.status === 'WAITING');
+        const waitingTokens = currentQ.filter(t => t.status === 'WAITING' && tokenMatchesDoctor(t, activeDoctor, clinicDoctors));
         if (waitingTokens.length === 0) {
           if (activeToken) {
             const updated = currentQ.map(t => t.id === activeToken.id ? { ...t, status: 'COMPLETED', durationMinutes: durationMins, consultationEndTime: now } : t);
@@ -4267,6 +4418,11 @@
               try { localStorage.setItem('smart_clinic_tenant_queues', JSON.stringify(next)); } catch(e) {}
               return next;
             });
+            updatePatientInFirestore(activeToken.id, {
+              status: 'COMPLETED',
+              durationMinutes: durationMins,
+              consultationEndTime: now
+            }, doctorSlug);
             fetch(`${serverUrl}/api/clinics/${doctorSlug}/queue/sync`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -4280,8 +4436,19 @@
         const nextPatient = waitingTokens[0];
 
         const updated = currentQ.map(t => {
-          if (t.status === 'IN_CONSULTATION') return { ...t, status: 'COMPLETED', durationMinutes: durationMins, consultationEndTime: now };
-          if (t.id === nextPatient.id) return { ...t, status: 'IN_CONSULTATION', consultationStartTime: now };
+          if ((activeToken && t.id === activeToken.id) || (t.status === 'IN_CONSULTATION' && tokenMatchesDoctor(t, activeDoctor, clinicDoctors))) {
+            return { ...t, status: 'COMPLETED', durationMinutes: durationMins, consultationEndTime: now };
+          }
+          if (t.id === nextPatient.id) {
+            return {
+              ...t,
+              status: 'IN_CONSULTATION',
+              consultationStartTime: now,
+              doctorId: t.doctorId || (activeDoctor?.id ? String(activeDoctor.id) : null),
+              doctorName: t.doctorName || activeDoctor?.doctorName || '',
+              roomNumber: t.roomNumber || activeDoctor?.roomNumber || ''
+            };
+          }
           return t;
         });
 
@@ -4298,7 +4465,10 @@
         if (nextPatient) {
           updatePatientInFirestore(nextPatient.id, {
             status: 'IN_CONSULTATION',
-            consultationStartTime: now
+            consultationStartTime: now,
+            doctorId: nextPatient.doctorId || (activeDoctor?.id ? String(activeDoctor.id) : null),
+            doctorName: nextPatient.doctorName || activeDoctor?.doctorName || '',
+            roomNumber: nextPatient.roomNumber || activeDoctor?.roomNumber || ''
           }, doctorSlug);
         }
 
@@ -4309,7 +4479,7 @@
       };
 
       // PATIENT REGISTRATION ACTION (Sequential Token, WhatsApp Trigger, and Real-Time Sync)
-      const handleRegisterPatient = (name, phone, complaint, rawTargetSlug = publicPatientDoctor.clinicSlug) => {
+      const handleRegisterPatient = (name, phone, complaint, rawTargetSlug = publicPatientDoctor.clinicSlug, selectedDoctor = null) => {
         // Enforce strict real patient form validation: cards created STRICTLY on real submission
         const cleanName = String(name || '').trim();
         const cleanPhone = String(phone || '').trim();
@@ -4334,12 +4504,18 @@
         const lookupSlug = urlSlug || rawTargetSlug || publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug;
         const resolvedTenant = resolveClinicAndDoctor(lookupSlug, clinicsList, doctorsList);
         const targetClinic = resolvedTenant.clinic;
-        const targetDoc = resolvedTenant.doctor || publicPatientDoctor;
+        const clinicDocs = getActiveClinicDoctors(doctorsList, targetClinic, resolvedTenant.doctor || publicPatientDoctor);
+        const urlDocId = getSelectedDoctorIdFromUrl();
+        const targetDoc =
+          selectedDoctor ||
+          (urlDocId ? clinicDocs.find(d => String(d.id) === String(urlDocId) || String(d.doctorId) === String(urlDocId)) : null) ||
+          resolvedTenant.doctor ||
+          publicPatientDoctor;
         const targetSlug = canonicalSlug(targetClinic?.slug || targetDoc?.clinicSlug || lookupSlug) || targetClinic?.slug || lookupSlug;
         const targetQ = getQueueForSlug(clinicQueues, targetSlug);
-        const waitingCount = targetQ.filter(t => t.status === 'WAITING').length;
+        const waitingCount = targetQ.filter(t => t.status === 'WAITING' && tokenMatchesDoctor(t, targetDoc, clinicDocs)).length;
         const patientPosition = waitingCount + 1;
-        const targetAvgTime = publicClinicAvgTime || 8;
+        const targetAvgTime = targetDoc?.avgConsultationTime || publicClinicAvgTime || 8;
         const estimatedWaitMinutes = Math.max(3, Math.round(patientPosition * targetAvgTime));
 
         const tokenCount = targetQ.length + 1;
@@ -4358,8 +4534,11 @@
           complaint: cleanComplaint,
           chiefComplaint: cleanComplaint,
           status: 'WAITING',
-          clinicId: targetDoc.clinicId || targetSlug,
+          clinicId: targetClinic?.clinicId || targetDoc.clinicId || targetSlug,
           clinicSlug: targetSlug,
+          doctorId: targetDoc?.id ? String(targetDoc.id) : null,
+          doctorName: targetDoc?.doctorName || '',
+          roomNumber: targetDoc?.roomNumber || '',
           patient: {
             id: Date.now() + 1,
             name: name.trim(),
@@ -4383,7 +4562,8 @@
         setPatientTokenId(newToken.id);
 
         const effectiveBase = (qrBaseUrl || (typeof window !== 'undefined' && localStorage.getItem('goyoh_qr_base_url')) || window.location.origin).replace(/\/+$/, '');
-        const trackerUrl = `${effectiveBase}/queue/${targetSlug}?token=${tokenCount}`;
+        const doctorQuerySuffix = (clinicDocs.length >= 2 && targetDoc?.id) ? `&doctor=${encodeURIComponent(String(targetDoc.id))}` : '';
+        const trackerUrl = `${effectiveBase}/queue/${targetSlug}?token=${tokenCount}${doctorQuerySuffix}`;
 
         // 1. Dispatch POST request to Render backend endpoint (/api/send-token-alert)
         const readableClinicName = formatClinicName(targetClinic?.name || targetDoc.clinicName || targetSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
@@ -4453,7 +4633,7 @@
         } catch(e) {}
 
         // 5. Instantly route to /queue/:slug?token=XX
-        navigateTo(`/queue/${targetSlug}?token=${tokenCount}`);
+        navigateTo(`/queue/${targetSlug}?token=${tokenCount}${doctorQuerySuffix}`);
 
         return newToken;
       };
@@ -4518,8 +4698,8 @@
           }));
         }
 
-        // 3. Find next waiting patient to automatically move into room
-        const waitingTokens = currentQ.filter(t => t.status === 'WAITING' && t.id !== tokenId);
+        // 3. Find next waiting patient for this specific doctor to automatically move into room
+        const waitingTokens = currentQ.filter(t => t.status === 'WAITING' && t.id !== tokenId && tokenMatchesDoctor(t, activeDoctor, clinicDoctors));
         const nextPatient = waitingTokens.length > 0 ? waitingTokens[0] : null;
 
         // 4. Update queue in one sequential pass
@@ -4528,6 +4708,9 @@
             return {
               ...t,
               status: 'COMPLETED',
+              doctorId: t.doctorId || (activeDoctor?.id ? String(activeDoctor.id) : null),
+              doctorName: t.doctorName || activeDoctor?.doctorName || '',
+              roomNumber: t.roomNumber || activeDoctor?.roomNumber || '',
               rxNotes: rxNotes || 'Consultation Completed',
               templateName: templateName || 'Standard Prescription',
               rxPdfUrl: pdfUrl,
@@ -4547,7 +4730,10 @@
             return {
               ...t,
               status: 'IN_CONSULTATION',
-              consultationStartTime: now
+              consultationStartTime: now,
+              doctorId: t.doctorId || (activeDoctor?.id ? String(activeDoctor.id) : null),
+              doctorName: t.doctorName || activeDoctor?.doctorName || '',
+              roomNumber: t.roomNumber || activeDoctor?.roomNumber || ''
             };
           }
           return t;
@@ -4603,7 +4789,10 @@
         if (nextPatient) {
           updatePatientInFirestore(nextPatient.id, {
             status: 'IN_CONSULTATION',
-            consultationStartTime: now
+            consultationStartTime: now,
+            doctorId: nextPatient.doctorId || (activeDoctor?.id ? String(activeDoctor.id) : null),
+            doctorName: nextPatient.doctorName || activeDoctor?.doctorName || '',
+            roomNumber: nextPatient.roomNumber || activeDoctor?.roomNumber || ''
           }, doctorSlug);
         }
 
@@ -4704,8 +4893,16 @@
         // Always preserve canonical clinic.slug from the database — never regenerate from doctorName + clinicName
         const preservedSlug = canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug || updatedData?.clinicSlug) || activeDoctor?.clinicSlug || '';
         const merged = { ...activeDoctor, ...updatedData, clinicSlug: preservedSlug };
-        // Update in doctorsList & clinicsList (including optional sealUrl on clinic record)
-        setDoctorsList(prev => prev.map(d => (d.id === merged.id || canonicalSlug(d.clinicSlug) === preservedSlug) ? merged : d));
+        // Update ONLY the target doctor record (never overwrite co-doctors in multi-doctor clinics)
+        setDoctorsList(prev => {
+          const next = prev.map(d => {
+            if (merged.id && d.id && String(d.id) === String(merged.id)) return merged;
+            if (!merged.id && canonicalSlug(d.clinicSlug) === preservedSlug) return merged;
+            return d;
+          });
+          try { localStorage.setItem('smart_clinic_saas_doctors', JSON.stringify(next)); } catch(e) {}
+          return next;
+        });
         if (updatedData && Object.prototype.hasOwnProperty.call(updatedData, 'sealUrl')) {
           setClinicsList(prev => prev.map(c => (
             canonicalSlug(c.slug) === preservedSlug || (activeDoctorClinic?.clinicId && c.clinicId === activeDoctorClinic.clinicId)
@@ -4743,34 +4940,65 @@
         setShowProfileModal(false);
       };
 
-      const handleCreateDoctor = (newDocData) => {
+      const handleCreateDoctor = async (newDocData) => {
+        const canonicalTargetSlug = canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug) || activeDoctor?.clinicSlug || '';
+        const targetClinicId = activeDoctorClinic?.clinicId || activeDoctor?.clinicId || '';
+        const docId = `doc_${canonicalTargetSlug || 'clinic'}_${Date.now()}`;
+        const spec = (newDocData.specialization || newDocData.specialty || 'General Physician').trim();
         const newDoc = {
-          id: Date.now(),
+          id: docId,
+          docId,
+          doctorId: docId,
           doctorName: newDocData.doctorName.trim(),
-          specialization: (newDocData.specialization || newDocData.specialty || 'General Physician').trim(),
+          specialization: spec,
+          specialty: spec,
           roomNumber: (newDocData.roomNumber || 'Consultation Room 1').trim(),
-          email: newDocData.email ? newDocData.email.trim() : `${slugify(newDocData.doctorName)}@${activeDoctor.clinicSlug}.com`,
-          phone: newDocData.phone ? newDocData.phone.trim() : (activeDoctor.phone || '+91 98000 00000'),
-          clinicName: activeDoctor.clinicName,
-          clinicSlug: activeDoctor.clinicSlug,
-          clinicId: activeDoctor.clinicId,
-          clinicAddress: activeDoctor.clinicAddress,
+          email: newDocData.email ? newDocData.email.trim() : `${slugify(newDocData.doctorName)}@${canonicalTargetSlug || 'clinic'}.com`,
+          phone: newDocData.phone ? newDocData.phone.trim() : (activeDoctorClinic?.phone || activeDoctor.phone || '+91 98000 00000'),
+          clinicName: activeDoctorClinic?.name || activeDoctor.clinicName,
+          clinicSlug: canonicalTargetSlug,
+          clinicId: targetClinicId,
+          clinicAddress: activeDoctorClinic?.address || activeDoctor.clinicAddress || '',
           qualifications: newDocData.qualifications || 'MBBS',
           regNo: newDocData.regNo || `KMC-${Math.floor(10000 + Math.random() * 90000)}`,
-          avgConsultationTime: 8.0
+          avgConsultationTime: 8.0,
+          isActive: true,
+          status: 'active',
+          createdAt: new Date().toISOString()
         };
-        setDoctorsList(prev => [...prev, newDoc]);
-        setActiveDoctor(newDoc);
-        setShowAuthModal(false);
 
-        // Sync with backend API if online
+        const db = getFirebaseDb();
+        if (db && typeof db.collection === 'function') {
+          try {
+            await Promise.race([
+              db.collection('doctors').doc(docId).set(newDoc, { merge: true }),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Database save timed out. Please check your connection.')), 12000))
+            ]);
+          } catch (err) {
+            console.error('[Firestore Add Doctor Error]:', err);
+            alert(`Failed to save doctor to database: ${err?.message || 'Firestore write rejected'}. Please check connection and try again.`);
+            return false;
+          }
+        }
+
+        setDoctorsList(prev => {
+          const exists = prev.some(d => String(d.id) === docId);
+          const next = exists ? prev.map(d => String(d.id) === docId ? newDoc : d) : [...prev, newDoc];
+          try { localStorage.setItem('smart_clinic_saas_doctors', JSON.stringify(next)); } catch(e) {}
+          return next;
+        });
+
         try {
-          fetch(`${serverUrl}/api/clinics/${activeDoctor.clinicId}/doctors`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newDoc)
-          }).catch(() => {});
+          if (typeof fetch === 'function' && targetClinicId) {
+            fetch(`${serverUrl}/api/clinics/${targetClinicId}/doctors`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(newDoc)
+            }).catch(() => {});
+          }
         } catch(e) {}
+
+        return newDoc;
       };
 
       // Open Prescription Preview Modal (No automatic download on view!)
@@ -5085,9 +5313,12 @@
 
         if (currentRoute.mode === 'mobile_queue') {
           const canonicalRouteSlug = canonicalSlug(publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug) || publicPatientDoctor?.clinicSlug;
+          const activeRouteDoctorId = currentRoute.queryDoctor || getSelectedDoctorIdFromUrl();
           return (
             <MobileLiveQueueView
               doctor={publicPatientDoctor}
+              clinicDoctors={publicClinicDoctors}
+              queryDoctorId={activeRouteDoctorId}
               queue={publicQueue}
               queryToken={currentRoute.queryToken}
               patientTokenId={patientTokenId}
@@ -5101,9 +5332,12 @@
         }
 
         const canonicalCheckinSlug = canonicalSlug(publicPatientClinic?.slug || publicPatientDoctor?.clinicSlug) || publicPatientDoctor?.clinicSlug;
+        const activeCheckinDoctorId = currentRoute.queryDoctor || getSelectedDoctorIdFromUrl();
         return (
           <MobileCheckinLandingView
             doctor={publicPatientDoctor}
+            clinicDoctors={publicClinicDoctors}
+            queryDoctorId={activeCheckinDoctorId}
             queue={publicQueue}
             patientTokenId={patientTokenId}
             avgConsultationTime={publicClinicAvgTime}
@@ -5603,6 +5837,11 @@
               onSwitch={handleSwitchDoctor}
               onCreate={handleCreateDoctor}
               onDeleteDoctor={handleDeleteDoctor}
+              onGenerateQR={(targetDoc) => {
+                setQrModalDoctorId(targetDoc?.id ? String(targetDoc.id) : '');
+                setShowAuthModal(false);
+                setShowQRModal(true);
+              }}
               onClose={() => setShowAuthModal(false)}
             />
           )}
@@ -5622,15 +5861,19 @@
           {showQRModal && (
             <QRCodeModal
               doctor={activeDoctor}
+              clinicDoctors={clinicDoctors}
+              initialQrDoctorId={qrModalDoctorId}
               qrBaseUrl={qrBaseUrl}
               detectedLanIp={detectedLanIp}
               onUpdateQrBaseUrl={handleUpdateQrBaseUrl}
               onResetQrBaseUrl={handleResetQrBaseUrl}
-              onTestRoute={() => {
+              onTestRoute={(chosenDocId) => {
                 setShowQRModal(false);
                 const targetSlug = canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug) || activeDoctor?.clinicSlug || 'clinic';
                 const hasQrHistoryState = typeof window !== 'undefined' && window.history && window.history.state?.qrModal;
-                navigateTo(`/q/${targetSlug}`, {
+                const activeDocForRoute = typeof chosenDocId === 'string' ? chosenDocId : qrModalDoctorId;
+                const docSuffix = (clinicDoctors.length >= 2 && activeDocForRoute) ? `?doctor=${encodeURIComponent(activeDocForRoute)}` : '';
+                navigateTo(`/q/${targetSlug}${docSuffix}`, {
                   replace: Boolean(hasQrHistoryState),
                   state: {
                     view: 'mobile_checkin',
@@ -5870,9 +6113,10 @@
           <main className="flex-1 flex flex-col">
             {doctorViewTab === 'doctor' && (
               <DoctorDashboardView
-                key={getClinicTenantId(activeDoctor)}
+                key={`${getClinicTenantId(activeDoctor)}_${activeDoctor?.id || 'doc'}`}
                 doctor={activeDoctor}
-                queue={currentQueue}
+                clinicDoctors={clinicDoctors}
+                queue={doctorQueue}
                 activeToken={activeToken}
                 avgConsultationTime={doctorAvgConsultTime}
                 completedDurations={currentDurations}
@@ -5880,7 +6124,7 @@
                 onCompleteConsultation={handleCompleteConsultation}
                 onCompleteAndPrint={handleCompleteConsultation}
                 onViewRxRecord={handleOpenRxPreview}
-                onOpenQR={handleOpenQRModal}
+                onOpenQR={() => { setQrModalDoctorId(''); handleOpenQRModal(); }}
                 onSyncQueue={handleSyncQueueFromPolling}
                 onAddDoctor={() => {
                   setDoctorModalTab('add');
@@ -5912,9 +6156,10 @@
                     <span className="text-slate-400 text-[10px]">Avg: {doctorAvgConsultTime}m</span>
                   </div>
                   <DoctorDashboardView
-                    key={`split_${getClinicTenantId(activeDoctor)}`}
+                    key={`split_${getClinicTenantId(activeDoctor)}_${activeDoctor?.id || 'doc'}`}
                     doctor={activeDoctor}
-                    queue={currentQueue}
+                    clinicDoctors={clinicDoctors}
+                    queue={doctorQueue}
                     activeToken={activeToken}
                     avgConsultationTime={doctorAvgConsultTime}
                     completedDurations={currentDurations}
@@ -5922,7 +6167,7 @@
                     onCompleteConsultation={handleCompleteConsultation}
                 onCompleteAndPrint={handleCompleteConsultation}
                     onViewRxRecord={handleOpenRxPreview}
-                    onOpenQR={handleOpenQRModal}
+                    onOpenQR={() => { setQrModalDoctorId(''); handleOpenQRModal(); }}
                     onSyncQueue={handleSyncQueueFromPolling}
                     onAddDoctor={() => {
                       setDoctorModalTab('add');
@@ -5943,10 +6188,11 @@
                   <div className="w-full max-w-[390px] border-4 border-slate-700 rounded-[40px] shadow-2xl overflow-hidden bg-slate-950">
                     <PublicPatientCheckinView
                       doctor={activeDoctor}
+                      clinicDoctors={clinicDoctors}
                       queue={currentQueue}
                       myTokenId={patientTokenId}
                       avgConsultationTime={doctorAvgConsultTime}
-                      onRegister={(name, phone, complaint) => handleRegisterPatient(name, phone, complaint, activeDoctor.clinicSlug)}
+                      onRegister={(name, phone, complaint, targetSlugArg, chosenDoc) => handleRegisterPatient(name, phone, complaint, targetSlugArg || activeDoctor.clinicSlug, chosenDoc)}
                       onResetToken={() => setPatientTokenId(null)}
                       onOpenRxPage={(rxPath) => navigateTo(rxPath)}
                       qrBaseUrl={qrBaseUrl}
@@ -6025,6 +6271,7 @@
     // ========================================================================
     function DoctorDashboardView({
       doctor,
+      clinicDoctors = [],
       queue,
       activeToken,
       avgConsultationTime,
@@ -6261,6 +6508,8 @@
       const filteredQueue = useMemo(() => {
         const qList = (liveQueue && liveQueue.length > 0) ? liveQueue : (queue || []);
         return qList.filter(t => {
+          if (!tokenMatchesDoctor(t, doctor, clinicDoctors)) return false;
+
           // Waiting and In-consultation tokens are always retained in today's active view
           if (t.status === 'WAITING' || t.status === 'IN_CONSULTATION') return true;
 
@@ -6281,7 +6530,7 @@
           }
           return true;
         });
-      }, [liveQueue, queue, dateFilter]);
+      }, [liveQueue, queue, dateFilter, doctor?.id, clinicDoctors]);
 
       // Metrics reflecting real-time status
       const waitingList = useMemo(() => {
@@ -8049,6 +8298,8 @@
     // ========================================================================
     function MobileCheckinLandingView({
       doctor,
+      clinicDoctors = [],
+      queryDoctorId = null,
       queue,
       patientTokenId,
       avgConsultationTime,
@@ -8075,11 +8326,52 @@
         return null;
       }, [queue, patientTokenId, doctor.clinicSlug]);
 
-      const waitingCount = useMemo(() => {
-        return (queue || []).filter(t => t.status === 'WAITING').length;
-      }, [queue]);
+      const activeDoctorsList = useMemo(() => {
+        const list = Array.isArray(clinicDoctors) ? clinicDoctors.filter(isDoctorActiveRecord) : [];
+        if (list.length > 0) return list;
+        return doctor ? [doctor] : [];
+      }, [clinicDoctors, doctor]);
 
-      const estimatedWaitMin = Math.max(3, (waitingCount + 1) * Math.round(avgConsultationTime || 8));
+      const isMultiDoctorClinic = activeDoctorsList.length >= 2;
+      const [selectedDoctorId, setSelectedDoctorId] = useState(() => {
+        const urlDoc = queryDoctorId || getSelectedDoctorIdFromUrl();
+        if (urlDoc) {
+          const match = activeDoctorsList.find(d => String(d.id) === String(urlDoc) || String(d.doctorId) === String(urlDoc));
+          if (match) return String(match.id);
+        }
+        return activeDoctorsList.length <= 1 ? (activeDoctorsList[0]?.id ? String(activeDoctorsList[0].id) : '__single__') : '';
+      });
+
+      useEffect(() => {
+        if (!isMultiDoctorClinic) {
+          setSelectedDoctorId(activeDoctorsList[0]?.id ? String(activeDoctorsList[0].id) : '__single__');
+          return;
+        }
+        const urlDoc = queryDoctorId || getSelectedDoctorIdFromUrl();
+        if (urlDoc) {
+          const match = activeDoctorsList.find(d => String(d.id) === String(urlDoc) || String(d.doctorId) === String(urlDoc));
+          if (match) {
+            setSelectedDoctorId(String(match.id));
+            return;
+          }
+        }
+        if (selectedDoctorId && !activeDoctorsList.some(d => String(d.id) === String(selectedDoctorId))) {
+          setSelectedDoctorId('');
+        }
+      }, [isMultiDoctorClinic, activeDoctorsList, queryDoctorId]);
+
+      const activeDisplayDoctor = useMemo(() => {
+        if (!isMultiDoctorClinic) return activeDoctorsList[0] || doctor;
+        return activeDoctorsList.find(d => String(d.id) === String(selectedDoctorId)) || null;
+      }, [isMultiDoctorClinic, activeDoctorsList, selectedDoctorId, doctor]);
+
+      const waitingCount = useMemo(() => {
+        if (!activeDisplayDoctor) return (queue || []).filter(t => t.status === 'WAITING').length;
+        return getDoctorWaitingCount(queue, activeDisplayDoctor, activeDoctorsList);
+      }, [queue, activeDisplayDoctor, activeDoctorsList]);
+
+      const effectiveDocAvgTime = (activeDisplayDoctor?.avgConsultationTime || avgConsultationTime || 8);
+      const estimatedWaitMin = Math.max(3, (waitingCount + 1) * Math.round(effectiveDocAvgTime));
 
       const handlePhoneChange = (e) => {
         const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 10);
@@ -8114,7 +8406,8 @@
           };
           urlRouteSlug = extractSlug(path) || extractSlug(hash);
         }
-        const effectiveClinicSlug = canonicalSlug(doctor?.clinicSlug || urlRouteSlug) || doctor?.clinicSlug || urlRouteSlug;
+        const targetDoctorForSubmit = activeDisplayDoctor || doctor;
+        const effectiveClinicSlug = canonicalSlug(targetDoctorForSubmit?.clinicSlug || doctor?.clinicSlug || urlRouteSlug) || targetDoctorForSubmit?.clinicSlug || doctor?.clinicSlug || urlRouteSlug;
 
         setIsSubmitting(true);
         try {
@@ -8123,7 +8416,7 @@
           }
         } catch(err) {}
 
-        onRegister(cleanName, `+91 ${cleanPhone}`, '', effectiveClinicSlug);
+        onRegister(cleanName, `+91 ${cleanPhone}`, '', effectiveClinicSlug, targetDoctorForSubmit);
       };
 
       return (
@@ -8165,119 +8458,184 @@
                 </div>
               )}
 
-              <div className="bg-gradient-to-b from-slate-900 to-slate-900/90 border border-slate-800 rounded-3xl p-5 text-center shadow-xl relative overflow-hidden">
-                <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-teal-500 via-emerald-400 to-cyan-500"></div>
-                
-                <div className="w-12 h-12 mx-auto rounded-2xl bg-teal-500/10 border border-teal-500/30 text-teal-400 flex items-center justify-center text-2xl mb-2.5 shadow-inner">
-                  🩺
-                </div>
-                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">{formatDoctorName(doctor.doctorName, doctor.clinicName)}</h1>
-                <p className="text-xs font-semibold text-teal-400 mt-0.5">{doctor.specialization}</p>
-                <div className="mt-2.5 inline-flex items-center space-x-2 bg-slate-950 px-3 py-1 rounded-full border border-slate-800 text-[11px] text-slate-400">
-                  <span>📍 {doctor.roomNumber}</span>
-                  <span>•</span>
-                  <span className="text-slate-300 font-medium">⚡ ~{Math.round(avgConsultationTime || 8)}m avg consult</span>
-                </div>
-
-                <div className="mt-4 pt-3.5 border-t border-slate-800/80 flex items-center justify-around text-xs">
-                  <div className="text-center">
-                    <span className="text-[10px] text-slate-500 uppercase font-bold block">In Queue</span>
-                    <span className="text-base font-black text-amber-400 font-mono">{waitingCount} Patients</span>
-                  </div>
-                  <div className="w-px h-6 bg-slate-800"></div>
-                  <div className="text-center">
-                    <span className="text-[10px] text-slate-500 uppercase font-bold block">Est. Wait</span>
-                    <span className="text-base font-black text-teal-400 font-mono">~{estimatedWaitMin} mins</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
-                <div className="text-center pb-1">
-                  <h3 className="text-base font-extrabold text-white">Instant OPD Registration</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">Fast 5-second check-in • Zero app download</p>
-                </div>
-
-                {errorMsg && (
-                  <div className="p-3 bg-rose-950/80 border border-rose-500/50 rounded-xl text-xs text-rose-300 flex items-center space-x-2">
-                    <span>⚠️</span>
-                    <span>{errorMsg}</span>
-                  </div>
-                )}
-
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div>
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5 flex items-center justify-between">
-                      <span>Patient Full Name *</span>
-                      <span className="text-[10px] text-slate-500">Fast entry</span>
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 text-sm">👤</span>
-                      <input
-                        type="text"
-                        required
-                        autoFocus
-                        autoComplete="name"
-                        autoCapitalize="words"
-                        value={name}
-                        onChange={(e) => { setName(e.target.value); if (errorMsg) setErrorMsg(''); }}
-                        placeholder="e.g. Ramesh Kumar"
-                        className="w-full bg-slate-950 border border-slate-700 focus:border-teal-400 rounded-2xl pl-10 pr-3.5 py-3.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-inner font-medium"
-                      />
-                    </div>
+              {isMultiDoctorClinic && !activeDisplayDoctor ? (
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
+                  <div className="text-center pb-1">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-teal-400 bg-teal-500/10 border border-teal-500/20 px-3 py-1 rounded-full">
+                      {activeDoctorsList.length} Doctors Available Today
+                    </span>
+                    <h3 className="text-xl font-black text-white mt-2.5">Select Doctor</h3>
+                    <p className="text-xs text-slate-400 mt-0.5">Choose your consulting doctor to get a queue token</p>
                   </div>
 
-                  <div>
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5 flex items-center justify-between">
-                      <span>Mobile Number *</span>
-                      <span className="text-[10px] text-emerald-400 font-semibold">📲 WhatsApp Live Tracker</span>
-                    </label>
-                    <div className="relative flex items-center">
-                      <div className="absolute left-3.5 flex items-center space-x-1 text-slate-400 text-xs font-bold select-none pr-2 border-r border-slate-800">
-                        <span>🇮🇳</span>
-                        <span>+91</span>
+                  <div className="space-y-3">
+                    {activeDoctorsList.map((doc) => {
+                      const docWaiting = getDoctorWaitingCount(queue, doc, activeDoctorsList);
+                      const docWaitMins = Math.max(3, (docWaiting + 1) * Math.round(doc.avgConsultationTime || avgConsultationTime || 8));
+                      return (
+                        <button
+                          key={doc.id || doc.doctorName}
+                          type="button"
+                          onClick={() => { setSelectedDoctorId(String(doc.id)); setErrorMsg(''); }}
+                          className="w-full text-left p-4 rounded-2xl bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-teal-500/60 transition group flex items-center justify-between gap-3 cursor-pointer shadow-md"
+                        >
+                          <div className="flex items-start space-x-3 min-w-0">
+                            <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/30 text-teal-400 flex items-center justify-center text-xl shrink-0">
+                              🩺
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="text-base font-black text-white group-hover:text-teal-300 transition truncate">
+                                {formatDoctorName(doc.doctorName, doc.clinicName || doctor.clinicName)}
+                              </h4>
+                              <p className="text-xs font-semibold text-teal-400 truncate">
+                                {doc.specialization || doc.specialty || 'General Physician'}
+                              </p>
+                              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                                <span className="bg-slate-900 px-2 py-0.5 rounded-md border border-slate-800">📍 {doc.roomNumber || 'Room 1'}</span>
+                                <span className="font-mono text-amber-400 font-bold">⏳ {docWaiting} waiting (~{docWaitMins}m)</span>
+                              </div>
+                            </div>
+                          </div>
+                          <span className="px-3 py-1.5 rounded-xl bg-teal-500/15 group-hover:bg-teal-500 text-teal-300 group-hover:text-slate-950 font-black text-xs transition shrink-0">
+                            Select →
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-1 text-center text-[10px] text-slate-500">
+                    <p>🔒 100% Secure • Direct OPD Queue Placement</p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="bg-gradient-to-b from-slate-900 to-slate-900/90 border border-slate-800 rounded-3xl p-5 text-center shadow-xl relative overflow-hidden">
+                    <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-teal-500 via-emerald-400 to-cyan-500"></div>
+                    {isMultiDoctorClinic && (
+                      <div className="flex justify-start mb-2">
+                        <button
+                          type="button"
+                          onClick={() => { setSelectedDoctorId(''); setErrorMsg(''); }}
+                          className="text-[11px] font-bold text-teal-400 hover:text-teal-300 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800 cursor-pointer"
+                        >
+                          ← Change Doctor
+                        </button>
                       </div>
-                      <input
-                        type="tel"
-                        required
-                        inputMode="tel"
-                        pattern="[0-9]{10}"
-                        maxLength="10"
-                        value={phone}
-                        onChange={handlePhoneChange}
-                        placeholder="98765 43210"
-                        className="w-full bg-slate-950 border border-slate-700 focus:border-teal-400 rounded-2xl pl-20 pr-3.5 py-3.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-inner font-mono font-medium tracking-wider"
-                      />
+                    )}
+
+                    <div className="w-12 h-12 mx-auto rounded-2xl bg-teal-500/10 border border-teal-500/30 text-teal-400 flex items-center justify-center text-2xl mb-2.5 shadow-inner">
+                      🩺
                     </div>
-                    <p className="text-[10px] text-slate-500 mt-1.5 flex items-center space-x-1">
-                      <span>💬</span>
-                      <span>Token link & turn alert will be dispatched to this WhatsApp</span>
-                    </p>
+                    <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">{formatDoctorName((activeDisplayDoctor || doctor).doctorName, (activeDisplayDoctor || doctor).clinicName)}</h1>
+                    <p className="text-xs font-semibold text-teal-400 mt-0.5">{(activeDisplayDoctor || doctor).specialization || (activeDisplayDoctor || doctor).specialty}</p>
+                    <div className="mt-2.5 inline-flex items-center space-x-2 bg-slate-950 px-3 py-1 rounded-full border border-slate-800 text-[11px] text-slate-400">
+                      <span>📍 {(activeDisplayDoctor || doctor).roomNumber}</span>
+                      <span>•</span>
+                      <span className="text-slate-300 font-medium">⚡ ~{Math.round(effectiveDocAvgTime)}m avg consult</span>
+                    </div>
+
+                    <div className="mt-4 pt-3.5 border-t border-slate-800/80 flex items-center justify-around text-xs">
+                      <div className="text-center">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold block">In Queue</span>
+                        <span className="text-base font-black text-amber-400 font-mono">{waitingCount} Patients</span>
+                      </div>
+                      <div className="w-px h-6 bg-slate-800"></div>
+                      <div className="text-center">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold block">Est. Wait</span>
+                        <span className="text-base font-black text-teal-400 font-mono">~{estimatedWaitMin} mins</span>
+                      </div>
+                    </div>
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full py-4 bg-gradient-to-r from-teal-500 via-teal-400 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 font-black rounded-2xl shadow-xl shadow-teal-500/25 text-sm uppercase tracking-wider flex items-center justify-center space-x-2 transition cursor-pointer transform active:scale-98 disabled:opacity-60"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <span className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin"></span>
-                        <span>GENERATING TOKEN...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-lg">🎫</span>
-                        <span>GET MY TOKEN</span>
-                      </>
-                    )}
-                  </button>
-                </form>
+                  <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+                    <div className="text-center pb-1">
+                      <h3 className="text-base font-extrabold text-white">Instant OPD Registration</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">Fast 5-second check-in • Zero app download</p>
+                    </div>
 
-                <div className="pt-2 text-center text-[10px] text-slate-500">
-                  <p>🔒 100% Secure • Direct OPD Queue Placement</p>
-                </div>
-              </div>
+                    {errorMsg && (
+                      <div className="p-3 bg-rose-950/80 border border-rose-500/50 rounded-xl text-xs text-rose-300 flex items-center space-x-2">
+                        <span>⚠️</span>
+                        <span>{errorMsg}</span>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleSubmit} className="space-y-4">
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-1.5 flex items-center justify-between">
+                          <span>Patient Full Name *</span>
+                          <span className="text-[10px] text-slate-500">Fast entry</span>
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 text-sm">👤</span>
+                          <input
+                            type="text"
+                            required
+                            autoFocus
+                            autoComplete="name"
+                            autoCapitalize="words"
+                            value={name}
+                            onChange={(e) => { setName(e.target.value); if (errorMsg) setErrorMsg(''); }}
+                            placeholder="e.g. Ramesh Kumar"
+                            className="w-full bg-slate-950 border border-slate-700 focus:border-teal-400 rounded-2xl pl-10 pr-3.5 py-3.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-inner font-medium"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-1.5 flex items-center justify-between">
+                          <span>Mobile Number *</span>
+                          <span className="text-[10px] text-emerald-400 font-semibold">📲 WhatsApp Live Tracker</span>
+                        </label>
+                        <div className="relative flex items-center">
+                          <div className="absolute left-3.5 flex items-center space-x-1 text-slate-400 text-xs font-bold select-none pr-2 border-r border-slate-800">
+                            <span>🇮🇳</span>
+                            <span>+91</span>
+                          </div>
+                          <input
+                            type="tel"
+                            required
+                            inputMode="tel"
+                            pattern="[0-9]{10}"
+                            maxLength="10"
+                            value={phone}
+                            onChange={handlePhoneChange}
+                            placeholder="98765 43210"
+                            className="w-full bg-slate-950 border border-slate-700 focus:border-teal-400 rounded-2xl pl-20 pr-3.5 py-3.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-inner font-mono font-medium tracking-wider"
+                          />
+                        </div>
+                        <p className="text-[10px] text-slate-500 mt-1.5 flex items-center space-x-1">
+                          <span>💬</span>
+                          <span>Token link & turn alert will be dispatched to this WhatsApp</span>
+                        </p>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isSubmitting}
+                        className="w-full py-4 bg-gradient-to-r from-teal-500 via-teal-400 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 font-black rounded-2xl shadow-xl shadow-teal-500/25 text-sm uppercase tracking-wider flex items-center justify-center space-x-2 transition cursor-pointer transform active:scale-98 disabled:opacity-60"
+                      >
+                        {isSubmitting ? (
+                          <>
+                            <span className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin"></span>
+                            <span>GENERATING TOKEN...</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-lg">🎫</span>
+                            <span>GET MY TOKEN</span>
+                          </>
+                        )}
+                      </button>
+                    </form>
+
+                    <div className="pt-2 text-center text-[10px] text-slate-500">
+                      <p>🔒 100% Secure • Direct OPD Queue Placement</p>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </main>
 
@@ -8293,6 +8651,8 @@
     // ========================================================================
     function MobileLiveQueueView({
       doctor,
+      clinicDoctors = [],
+      queryDoctorId = null,
       queue,
       queryToken,
       patientTokenId,
@@ -8355,18 +8715,32 @@
         return liveQueue[liveQueue.length - 1] || null;
       }, [liveQueue, queryToken, patientTokenId, doctor?.clinicSlug]);
 
+      const activeQueueDoctor = useMemo(() => {
+        const list = Array.isArray(clinicDoctors) ? clinicDoctors : [];
+        const targetId = myToken?.doctorId || queryDoctorId;
+        if (targetId && list.length > 0) {
+          const byId = list.find(d => String(d.id) === String(targetId) || String(d.doctorId) === String(targetId));
+          if (byId) return byId;
+        }
+        if (myToken?.doctorName && list.length > 0) {
+          const byName = list.find(d => formatDoctorName(d.doctorName).toLowerCase() === formatDoctorName(myToken.doctorName).toLowerCase());
+          if (byName) return byName;
+        }
+        return doctor;
+      }, [clinicDoctors, myToken, queryDoctorId, doctor]);
+
       const currentlyServing = useMemo(() => {
-        return liveQueue.find(t => t.status === 'IN_CONSULTATION') || null;
-      }, [liveQueue]);
+        return liveQueue.find(t => t.status === 'IN_CONSULTATION' && tokenMatchesDoctor(t, activeQueueDoctor, clinicDoctors)) || null;
+      }, [liveQueue, activeQueueDoctor, clinicDoctors]);
 
       const patientsAhead = useMemo(() => {
         if (!myToken) return 0;
-        const waitingList = liveQueue.filter(t => t.status === 'WAITING');
+        const waitingList = liveQueue.filter(t => t.status === 'WAITING' && tokenMatchesDoctor(t, activeQueueDoctor, clinicDoctors));
         const idx = waitingList.findIndex(t => t.id === myToken.id);
         return idx >= 0 ? idx : 0;
-      }, [liveQueue, myToken]);
+      }, [liveQueue, myToken, activeQueueDoctor, clinicDoctors]);
 
-      const estimatedWaitMin = Math.max(3, patientsAhead * Math.round(avgConsultationTime || 8));
+      const estimatedWaitMin = Math.max(3, patientsAhead * Math.round(activeQueueDoctor?.avgConsultationTime || avgConsultationTime || 8));
 
       const isInConsultation = myToken?.status === 'IN_CONSULTATION';
       const isCompleted = myToken?.status === 'COMPLETED';
@@ -8397,15 +8771,18 @@
       const tokenDisplay = myToken?.tokenNumber ? formatTokenNumber(myToken.tokenNumber) : (queryToken ? formatTokenNumber(queryToken) : '#--');
       const cleanTokenNum = String(tokenDisplay).replace('#', '');
       const canonicalQueueSlug = canonicalSlug(doctor?.clinicSlug || doctor?.clinicId) || doctor?.clinicSlug;
+      const queueDocSuffix = (Array.isArray(clinicDoctors) && clinicDoctors.length >= 2 && activeQueueDoctor?.id)
+        ? `&doctor=${encodeURIComponent(String(activeQueueDoctor.id))}`
+        : '';
       const persistentUrl = typeof window !== 'undefined'
-        ? `${window.location.origin}/queue/${canonicalQueueSlug}?token=${cleanTokenNum}`
+        ? `${window.location.origin}/queue/${canonicalQueueSlug}?token=${cleanTokenNum}${queueDocSuffix}`
         : '';
 
       const handleShareToken = () => {
         if (navigator.share) {
           navigator.share({
             title: `${doctor.clinicName} - My Token ${tokenDisplay}`,
-            text: `My live OPD Token is ${tokenDisplay} at ${doctor.clinicName} (${formatDoctorName(doctor.doctorName, doctor.clinicName)}). Track real-time queue:`,
+            text: `My live OPD Token is ${tokenDisplay} at ${doctor.clinicName} (${formatDoctorName(activeQueueDoctor.doctorName, doctor.clinicName)}). Track real-time queue:`,
             url: persistentUrl
           }).catch(() => {});
         } else {
@@ -8416,7 +8793,7 @@
       };
 
       const cleanClinicBrand = formatClinicName(doctor?.clinicName);
-      const whatsappMessage = `🏥 GOYOH Health Connect - ${cleanClinicBrand}\nHello! My live OPD Token is ${tokenDisplay} with ${formatDoctorName(doctor.doctorName, cleanClinicBrand)}.\n\n🔴 Track live queue in real-time:\n${persistentUrl}`;
+      const whatsappMessage = `🏥 GOYOH Health Connect - ${cleanClinicBrand}\nHello! My live OPD Token is ${tokenDisplay} with ${formatDoctorName(activeQueueDoctor.doctorName, cleanClinicBrand)}.\n\n🔴 Track live queue in real-time:\n${persistentUrl}`;
       const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(whatsappMessage)}`;
 
       return (
@@ -8428,7 +8805,7 @@
               </div>
               <div className="min-w-0">
                 <h2 className="font-extrabold text-sm tracking-tight text-white truncate">{cleanClinicBrand}</h2>
-                <p className="text-[10px] text-teal-400 font-semibold truncate">{formatDoctorName(doctor.doctorName, cleanClinicBrand)} • {doctor.roomNumber}</p>
+                <p className="text-[10px] text-teal-400 font-semibold truncate">{formatDoctorName(activeQueueDoctor.doctorName, cleanClinicBrand)} • {activeQueueDoctor.roomNumber}</p>
               </div>
             </div>
             <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400 shrink-0">
@@ -8444,7 +8821,7 @@
                   <span className="text-3xl block mb-1">🔔</span>
                   <h3 className="text-xl font-black tracking-tight uppercase">DOCTOR IS READY FOR YOU!</h3>
                   <p className="text-xs font-bold mt-1">
-                    Please proceed inside <strong>{doctor.roomNumber}</strong> now
+                    Please proceed inside <strong>{activeQueueDoctor.roomNumber}</strong> now
                   </p>
                 </div>
               )}
@@ -8940,6 +9317,7 @@
     // ========================================================================
     function PublicPatientCheckinView({
       doctor,
+      clinicDoctors = [],
       queue,
       myTokenId,
       avgConsultationTime,
@@ -8954,6 +9332,33 @@
       const [isRegistering, setIsRegistering] = useState(false);
       const [activeTab, setActiveTab] = useState(myTokenId ? 'track' : 'new');
 
+      const activeDoctorsList = useMemo(() => {
+        const list = Array.isArray(clinicDoctors) ? clinicDoctors.filter(isDoctorActiveRecord) : [];
+        if (list.length > 0) return list;
+        return doctor ? [doctor] : [];
+      }, [clinicDoctors, doctor]);
+      const isMultiDoctorClinic = activeDoctorsList.length >= 2;
+      const [selectedDoctorId, setSelectedDoctorId] = useState(() => {
+        const urlDoc = getSelectedDoctorIdFromUrl();
+        if (urlDoc) {
+          const match = activeDoctorsList.find(d => String(d.id) === String(urlDoc) || String(d.doctorId) === String(urlDoc));
+          if (match) return String(match.id);
+        }
+        return activeDoctorsList.length <= 1 ? (activeDoctorsList[0]?.id ? String(activeDoctorsList[0].id) : '__single__') : '';
+      });
+      useEffect(() => {
+        if (!isMultiDoctorClinic) {
+          setSelectedDoctorId(activeDoctorsList[0]?.id ? String(activeDoctorsList[0].id) : '__single__');
+        } else if (selectedDoctorId && !activeDoctorsList.some(d => String(d.id) === String(selectedDoctorId))) {
+          setSelectedDoctorId('');
+        }
+      }, [isMultiDoctorClinic, activeDoctorsList]);
+
+      const activeDisplayDoctor = useMemo(() => {
+        if (!isMultiDoctorClinic) return activeDoctorsList[0] || doctor;
+        return activeDoctorsList.find(d => String(d.id) === String(selectedDoctorId)) || null;
+      }, [isMultiDoctorClinic, activeDoctorsList, selectedDoctorId, doctor]);
+
       const myToken = queue.find(t => t.id === myTokenId);
 
       useEffect(() => {
@@ -8966,18 +9371,20 @@
 
       const patientsAhead = useMemo(() => {
         if (!myToken) return 0;
-        const waitingList = queue.filter(t => t.status === 'WAITING');
+        const tokDoc = activeDoctorsList.find(d => String(d.id) === String(myToken.doctorId)) || activeDisplayDoctor || doctor;
+        const waitingList = queue.filter(t => t.status === 'WAITING' && tokenMatchesDoctor(t, tokDoc, activeDoctorsList));
         const index = waitingList.findIndex(t => t.id === myToken.id);
         return index >= 0 ? index : 0;
-      }, [queue, myToken]);
+      }, [queue, myToken, activeDoctorsList, activeDisplayDoctor, doctor]);
 
       const dynamicEstimatedWait = Math.max(3, Math.round((patientsAhead + 1) * avgConsultationTime));
 
       const handleFormSubmit = (e) => {
         e.preventDefault();
         if (!name.trim() || !phone.trim()) return;
+        const targetDoc = activeDisplayDoctor || activeDoctorsList[0] || doctor;
         setIsRegistering(true);
-        onRegister(name, phone, complaint, doctor.clinicSlug);
+        onRegister(name, phone, complaint, targetDoc.clinicSlug, targetDoc);
         setName('');
         setPhone('');
         setComplaint('');
@@ -8997,6 +9404,7 @@
 
       const isInConsultation = myToken?.status === 'IN_CONSULTATION';
       const isCompleted = myToken?.status === 'COMPLETED';
+      const headerDoc = activeDisplayDoctor || doctor;
 
       return (
         <div className="w-full space-y-5">
@@ -9005,10 +9413,16 @@
               OFFICIAL CLINIC CHECK-IN
             </span>
             <h2 className="text-2xl font-black text-white mt-2">{doctor.clinicName}</h2>
-            <p className="text-sm font-bold text-teal-400 mt-0.5">
-              {formatDoctorName(doctor.doctorName)} • {doctor.specialization}
-            </p>
-            <p className="text-xs text-slate-400 mt-1">{doctor.roomNumber}</p>
+            {(!isMultiDoctorClinic || activeDisplayDoctor) ? (
+              <>
+                <p className="text-sm font-bold text-teal-400 mt-0.5">
+                  {formatDoctorName(headerDoc.doctorName)} • {headerDoc.specialization}
+                </p>
+                <p className="text-xs text-slate-400 mt-1">{headerDoc.roomNumber}</p>
+              </>
+            ) : (
+              <p className="text-xs text-teal-400 font-semibold mt-1">{activeDoctorsList.length} Doctors Available Today</p>
+            )}
           </div>
 
           {/* Quick Tab Toggle */}
@@ -9160,11 +9574,50 @@
                 </button>
               </div>
             )
+          ) : (isMultiDoctorClinic && !activeDisplayDoctor) ? (
+            <div className="bg-slate-900 p-5 rounded-3xl border border-slate-800 space-y-3 shadow-xl animate-fade-in">
+              <div className="text-center mb-1">
+                <h3 className="font-extrabold text-white text-base">Select Doctor</h3>
+                <p className="text-xs text-slate-400">Tap a doctor to proceed with check-in</p>
+              </div>
+              <div className="space-y-2.5">
+                {activeDoctorsList.map(doc => {
+                  const docWait = getDoctorWaitingCount(queue, doc, activeDoctorsList);
+                  return (
+                    <button
+                      key={doc.id || doc.doctorName}
+                      type="button"
+                      onClick={() => setSelectedDoctorId(String(doc.id))}
+                      className="w-full text-left p-3.5 rounded-2xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-teal-500/50 transition flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-black text-white truncate">{formatDoctorName(doc.doctorName, doc.clinicName)}</p>
+                        <p className="text-[11px] text-teal-400 truncate">{doc.specialization || doc.specialty} • {doc.roomNumber}</p>
+                      </div>
+                      <span className="text-[11px] font-mono font-bold text-amber-400 bg-amber-500/10 px-2 py-1 rounded-lg border border-amber-500/20 shrink-0">
+                        {docWait} waiting →
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ) : (
             <form
               onSubmit={handleFormSubmit}
               className="bg-slate-900 p-6 rounded-3xl border border-slate-800 space-y-4 shadow-xl animate-fade-in"
             >
+              {isMultiDoctorClinic && (
+                <div className="flex justify-start">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDoctorId('')}
+                    className="text-[11px] font-bold text-teal-400 hover:text-teal-300 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800 cursor-pointer"
+                  >
+                    ← Change Doctor
+                  </button>
+                </div>
+              )}
               <div className="text-center mb-1">
                 <h3 className="font-extrabold text-white text-base">Walk-In Patient Check-In</h3>
                 <p className="text-xs text-slate-400">
@@ -10048,6 +10501,8 @@
     // ========================================================================
     function QRCodeModal({
       doctor,
+      clinicDoctors = [],
+      initialQrDoctorId = '',
       qrBaseUrl,
       detectedLanIp,
       onUpdateQrBaseUrl,
@@ -10058,14 +10513,26 @@
       const [isConfigOpen, setIsConfigOpen] = useState(false);
       const [customBaseInput, setCustomBaseInput] = useState(qrBaseUrl || 'http://localhost:3000');
       const [saveFeedback, setSaveFeedback] = useState(false);
+      const [selectedQrDocId, setSelectedQrDocId] = useState(initialQrDoctorId || '');
 
       useEffect(() => {
         if (qrBaseUrl) setCustomBaseInput(qrBaseUrl);
       }, [qrBaseUrl]);
 
+      useEffect(() => {
+        setSelectedQrDocId(initialQrDoctorId || '');
+      }, [initialQrDoctorId]);
+
+      const activeDoctorsForQr = Array.isArray(clinicDoctors) ? clinicDoctors.filter(isDoctorActiveRecord) : [];
+      const isMultiDocQrAvailable = activeDoctorsForQr.length >= 2;
+      const chosenQrDoctor = isMultiDocQrAvailable && selectedQrDocId
+        ? activeDoctorsForQr.find(d => String(d.id) === String(selectedQrDocId)) || null
+        : null;
+
       const effectiveOrigin = (qrBaseUrl || (typeof window !== 'undefined' && localStorage.getItem('goyoh_qr_base_url')) || (window.location.origin.startsWith('http') ? window.location.origin : 'http://localhost:3000')).replace(/\/+$/, '');
       const targetSlug = canonicalSlug(doctor && (doctor.clinicSlug || doctor.clinicId)) || (doctor && (doctor.clinicSlug || doctor.clinicId)) || "ankitha-clinic";
-      const absoluteQrUrl = `${effectiveOrigin}/q/${targetSlug}`;
+      const doctorQueryPart = chosenQrDoctor?.id ? `?doctor=${encodeURIComponent(String(chosenQrDoctor.id))}` : '';
+      const absoluteQrUrl = `${effectiveOrigin}/q/${targetSlug}${doctorQueryPart}`;
       const isLocalhost = effectiveOrigin.includes('localhost') || effectiveOrigin.includes('127.0.0.1');
 
       const handlePrint = () => {
@@ -10146,10 +10613,51 @@
 
             {/* Scannable White Poster Card */}
             <div className="p-6 bg-white text-slate-950 rounded-3xl shadow-2xl border-4 border-teal-500 space-y-4">
+              {isMultiDocQrAvailable && (
+                <div className="bg-slate-100 p-2 rounded-2xl border border-slate-200 space-y-1.5 text-left">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 px-1">QR Target Selection</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedQrDocId('')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        !selectedQrDocId
+                          ? 'bg-teal-600 text-white shadow'
+                          : 'bg-white text-slate-700 border border-slate-300 hover:border-teal-500'
+                      }`}
+                    >
+                      🏥 All Doctors (Clinic QR)
+                    </button>
+                    {activeDoctorsForQr.map(d => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => setSelectedQrDocId(String(d.id))}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          String(selectedQrDocId) === String(d.id)
+                            ? 'bg-indigo-600 text-white shadow'
+                            : 'bg-white text-slate-700 border border-slate-300 hover:border-indigo-500'
+                        }`}
+                      >
+                        🩺 {formatDoctorName(d.doctorName, d.clinicName)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-1">
-                <span className="text-[11px] font-black uppercase tracking-widest text-teal-600">SMART CLINIC CHECK-IN</span>
+                <span className="text-[11px] font-black uppercase tracking-widest text-teal-600">
+                  {chosenQrDoctor ? 'DIRECT DOCTOR CHECK-IN' : 'SMART CLINIC CHECK-IN'}
+                </span>
                 <h2 className="text-xl font-black text-slate-900">{doctor.clinicName}</h2>
-                <p className="text-xs font-bold text-slate-600">{formatDoctorName(doctor.doctorName, doctor.clinicName)} • {doctor.roomNumber}</p>
+                <p className="text-xs font-bold text-slate-600">
+                  {chosenQrDoctor
+                    ? `${formatDoctorName(chosenQrDoctor.doctorName, chosenQrDoctor.clinicName)} • ${chosenQrDoctor.roomNumber}`
+                    : isMultiDocQrAvailable
+                    ? `${activeDoctorsForQr.length} Doctors Available (Select Doctor on Scan)`
+                    : `${formatDoctorName(doctor.doctorName, doctor.clinicName)} • ${doctor.roomNumber}`}
+                </p>
               </div>
 
               <div className="flex justify-center">
@@ -10243,7 +10751,7 @@
                 📋 Copy URL
               </button>
               <button
-                onClick={onTestRoute}
+                onClick={() => onTestRoute && onTestRoute(chosenQrDoctor?.id ? String(chosenQrDoctor.id) : '')}
                 className="py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl transition cursor-pointer shadow"
               >
                 🔗 Test Route
@@ -10264,10 +10772,11 @@
     // 10. MODAL: IN-CLINIC DOCTOR MANAGEMENT MODULE
     // Strictly scoped to the active clinic tenant space
     // ========================================================================
-    function DoctorAuthModal({ clinicDoctors = [], activeDoctor, onSwitch, onCreate, onDeleteDoctor, onClose, initialTab = 'list' }) {
+    function DoctorAuthModal({ clinicDoctors = [], activeDoctor, onSwitch, onCreate, onDeleteDoctor, onGenerateQR = null, onClose, initialTab = 'list' }) {
       const [tab, setTab] = useState(initialTab); // 'list' | 'add'
       const [doctorToDelete, setDoctorToDelete] = useState(null);
       const [isDeleting, setIsDeleting] = useState(false);
+      const [isSavingDoc, setIsSavingDoc] = useState(false);
 
       // Form states for adding a doctor inside THIS clinic
       const [doctorName, setDoctorName] = useState('');
@@ -10276,28 +10785,43 @@
       const [email, setEmail] = useState('');
       const [phone, setPhone] = useState('');
 
-      const handleAddDoctorSubmit = (e) => {
+      const handleAddDoctorSubmit = async (e) => {
         e.preventDefault();
-        if (!doctorName.trim() || !specialty.trim() || !roomNumber.trim()) return;
-        onCreate({
-          doctorName: doctorName.trim(),
-          specialization: specialty.trim(),
-          roomNumber: roomNumber.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-        });
-        setDoctorName('');
-        setSpecialty('');
-        setRoomNumber('');
-        setEmail('');
-        setPhone('');
-        setTab('list');
+        if (isSavingDoc || !doctorName.trim() || !specialty.trim() || !roomNumber.trim()) return;
+        setIsSavingDoc(true);
+        try {
+          const result = await onCreate({
+            doctorName: doctorName.trim(),
+            specialization: specialty.trim(),
+            specialty: specialty.trim(),
+            roomNumber: roomNumber.trim(),
+            email: email.trim(),
+            phone: phone.trim(),
+          });
+          if (result === false) return;
+          setDoctorName('');
+          setSpecialty('');
+          setRoomNumber('');
+          setEmail('');
+          setPhone('');
+          setTab('list');
+        } finally {
+          setIsSavingDoc(false);
+        }
       };
 
       const handleConfirmDelete = async () => {
         if (!doctorToDelete) return;
         setIsDeleting(true);
         try {
+          const db = getFirebaseDb();
+          if (db && typeof db.collection === 'function') {
+            try {
+              await db.collection('doctors').doc(String(doctorToDelete.id)).delete();
+            } catch (err) {
+              console.warn('[Firestore Delete Doctor Error]:', err);
+            }
+          }
           if (onDeleteDoctor) {
             await onDeleteDoctor(doctorToDelete.id);
           }
@@ -10406,6 +10930,20 @@
                         </div>
 
                         <div className="flex items-center space-x-2">
+                          {onGenerateQR && clinicDoctors.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onGenerateQR(doc);
+                              }}
+                              className="px-2 py-1 bg-teal-500/15 hover:bg-teal-500/30 text-teal-300 border border-teal-500/30 text-xs font-bold rounded-lg transition cursor-pointer"
+                              title={`Generate direct QR for ${formatDoctorName(doc.doctorName)}`}
+                            >
+                              📲 QR
+                            </button>
+                          )}
+
                           {!isActive && (
                             <button
                               type="button"
@@ -10447,6 +10985,22 @@
                     );
                   })}
                 </div>
+
+                {onGenerateQR && clinicDoctors.length >= 2 && (
+                  <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                    <div className="text-left min-w-0">
+                      <p className="text-xs font-bold text-white">Clinic Check-In QR (/q/{canonicalSlug(activeDoctor?.clinicSlug || activeDoctor?.clinicId)})</p>
+                      <p className="text-[10px] text-slate-400">Patients scanning this QR choose from {clinicDoctors.length} active doctors</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onGenerateQR(null)}
+                      className="px-3.5 py-2 bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 font-black rounded-xl text-xs transition cursor-pointer shrink-0 shadow"
+                    >
+                      📲 Generate QR
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               /* TAB 2: IN-CLINIC ADD DOCTOR FORM */
@@ -10517,9 +11071,10 @@
 
                 <button
                   type="submit"
-                  className="w-full py-3 bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition cursor-pointer shadow-lg shadow-teal-500/20 mt-2"
+                  disabled={isSavingDoc}
+                  className="w-full py-3 bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition cursor-pointer shadow-lg shadow-teal-500/20 mt-2 disabled:opacity-60"
                 >
-                  ➕ Add Doctor to {activeDoctor.clinicName}
+                  {isSavingDoc ? '⏳ Saving Doctor to Database...' : `➕ Add Doctor to ${activeDoctor.clinicName}`}
                 </button>
               </form>
             )}
