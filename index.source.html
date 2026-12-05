@@ -2790,8 +2790,16 @@
           localStorage.setItem('smart_clinic_active_doc_id', resolvedDoctorId);
         }
         if (doctor) {
-          localStorage.setItem(`smart_clinic_doctor_${canonSlug}`, JSON.stringify(doctor));
-          localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doctor));
+          // Strip large base64 data URLs before caching doctor snapshot in localStorage to avoid 5MB QuotaExceededError
+          const compactDoctor = { ...doctor };
+          if (typeof compactDoctor.digitalSignature === 'string' && compactDoctor.digitalSignature.length > 4096) {
+            delete compactDoctor.digitalSignature;
+          }
+          if (typeof compactDoctor.sealUrl === 'string' && compactDoctor.sealUrl.length > 4096) {
+            delete compactDoctor.sealUrl;
+          }
+          localStorage.setItem(`smart_clinic_doctor_${canonSlug}`, JSON.stringify(compactDoctor));
+          localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(compactDoctor));
         }
       } catch (e) {}
     }
@@ -3587,7 +3595,7 @@
         } catch (e) {}
       }, [isClinicAuthed, currentRoute.mode]);
 
-      // Subscribe to Firebase Auth state (browserLocalPersistence)
+      // Subscribe to Firebase Auth state (browserLocalPersistence initialized at Firebase boot)
       useEffect(() => {
         if (typeof window === 'undefined') {
           setAuthLoading(false);
@@ -3598,7 +3606,6 @@
           setAuthLoading(false);
           return;
         }
-        ensureFirebaseLocalPersistence(auth);
         let authEventReceived = false;
         const safetyTimer = setTimeout(() => {
           if (!authEventReceived) {
@@ -3665,6 +3672,23 @@
         } catch (e) {}
         navigateTo('/login', { replace: true });
       }, [navigateTo]);
+
+      // Sync unauthenticated /clinic/:slug/dashboard URL to /clinic/:slug/login ONLY after authLoading completes
+      useEffect(() => {
+        if (authLoading || currentRoute.mode !== 'doctor' || isSuperAdminAuthed) return;
+        let hasStoredAuth = false;
+        const activeSess = getActiveClinicDashboardSession();
+        try {
+          hasStoredAuth = Boolean(activeSess || localStorage.getItem('smart_clinic_authed') === 'true');
+        } catch (e) {}
+        if (isClinicAuthed || hasStoredAuth) return;
+        const loginTarget = currentRoute.slug ? `/clinic/${currentRoute.slug}/login` : '/login';
+        try {
+          if (typeof window !== 'undefined' && window.history && window.history.replaceState && window.location.pathname !== loginTarget) {
+            window.history.replaceState({}, '', loginTarget);
+          }
+        } catch (e) {}
+      }, [authLoading, currentRoute.mode, currentRoute.slug, isClinicAuthed, isSuperAdminAuthed]);
 
       const publicPatientResolution = useMemo(() => {
         const isMobileRoute = currentRoute.mode === 'mobile_checkin' || currentRoute.mode === 'mobile_queue' || currentRoute.mode === 'public_rx' || currentRoute.mode === 'public_patient';
@@ -4938,7 +4962,13 @@
         setClinicQueues(prev => {
           const next = { ...prev, [doctorSlug]: updatedQueue, [rawDoctorSlug]: updatedQueue };
           getSlugVariants(doctorSlug).forEach(v => { next[v] = updatedQueue; });
-          try { localStorage.setItem('smart_clinic_tenant_queues', JSON.stringify(next)); } catch(e) {}
+          try {
+            const compactQueues = {};
+            Object.keys(next).forEach(k => {
+              compactQueues[k] = (next[k] || []).map(t => (t && t.rxPdfUrl && String(t.rxPdfUrl).startsWith('blob:')) ? { ...t, rxPdfUrl: null } : t);
+            });
+            localStorage.setItem('smart_clinic_tenant_queues', JSON.stringify(compactQueues));
+          } catch(e) {}
           return next;
         });
 
@@ -5420,6 +5450,19 @@
       // CONDITIONAL RENDERING: DEDICATED CLINIC LOGIN (/clinic/:slug/login)
       // ======================================================================
       if (currentRoute.mode === 'dedicated_clinic_login') {
+        const existingSession = getActiveClinicDashboardSession();
+        const existingSlugCanon = canonicalSlug(existingSession?.clinicSlug || existingSession?.slug);
+        const routeLoginCanon = canonicalSlug(currentRoute.slug);
+        if (isClinicAuthed && existingSlugCanon && (!routeLoginCanon || existingSlugCanon === routeLoginCanon)) {
+          const dashPath = `/clinic/${existingSlugCanon}/dashboard`;
+          try {
+            if (typeof window !== 'undefined' && window.history && window.history.replaceState && window.location.pathname !== dashPath) {
+              window.history.replaceState({ view: 'clinic_dashboard', clinicSlug: existingSlugCanon }, '', dashPath);
+            }
+          } catch (e) {}
+          setTimeout(() => navigateTo(dashPath, { replace: true }), 0);
+          return null;
+        }
         return (
           <DedicatedClinicLoginView
             clinicSlug={currentRoute.slug}
@@ -5430,8 +5473,8 @@
               setIsClinicAuthed(true);
               setIsSuperAdminAuthed(false);
               try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
-              const targetSlug = (clinic && clinic.slug) || (doc && doc.clinicSlug) || currentRoute.slug;
-              saveClinicDashboardSession(targetSlug, doc);
+              const targetSlug = canonicalSlug((clinic && clinic.slug) || (doc && doc.clinicSlug) || currentRoute.slug) || currentRoute.slug;
+              saveClinicDashboardSession(targetSlug, doc, 'clinic');
               navigateTo(`/clinic/${targetSlug}/dashboard`, { replace: true });
             }}
             onNavigateTo={navigateTo}
@@ -5626,6 +5669,11 @@
       // Strict Authentication Enforcement: Wait for authLoading before redirecting to Login
       // ======================================================================
       const currentClinicSession = getActiveClinicDashboardSession();
+      let hasStoredAuthFlag = false;
+      try {
+        hasStoredAuthFlag = Boolean(currentClinicSession || localStorage.getItem('smart_clinic_authed') === 'true');
+      } catch (e) {}
+      const effectiveClinicAuthed = isClinicAuthed || hasStoredAuthFlag;
       const routeSlugCanon = canonicalSlug(currentRoute.slug);
       const sessionSlugCanon = canonicalSlug(currentClinicSession?.clinicSlug || currentClinicSession?.slug);
       const activeClinicCanon = canonicalSlug(activeDoctorClinic?.slug);
@@ -5639,7 +5687,7 @@
         (currentClinicSession?.clinicId && activeDoctorClinic?.clinicId && String(currentClinicSession.clinicId) === String(activeDoctorClinic.clinicId));
       const isAuthorizedClinicSession =
         isSuperAdminAuthed ||
-        (isClinicAuthed && slugMatchesClinicSession);
+        (effectiveClinicAuthed && slugMatchesClinicSession);
 
       if (!isAuthorizedClinicSession && authLoading) {
         return (
@@ -5655,12 +5703,6 @@
       }
 
       if (!isAuthorizedClinicSession) {
-        const loginTarget = currentRoute.slug ? `/clinic/${currentRoute.slug}/login` : '/login';
-        try {
-          if (typeof window !== 'undefined' && window.history && window.history.replaceState && window.location.pathname !== loginTarget) {
-            window.history.replaceState({}, '', loginTarget);
-          }
-        } catch (e) {}
         if (currentRoute.slug) {
           return (
             <DedicatedClinicLoginView
@@ -5673,7 +5715,7 @@
                 setIsSuperAdminAuthed(false);
                 try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
                 const targetSlug = canonicalSlug((clinic && clinic.slug) || (doc && doc.clinicSlug) || currentRoute.slug) || currentRoute.slug;
-                saveClinicDashboardSession(targetSlug, doc);
+                saveClinicDashboardSession(targetSlug, doc, 'clinic');
                 navigateTo(`/clinic/${targetSlug}/dashboard`, { replace: true });
               }}
               onNavigateTo={navigateTo}
