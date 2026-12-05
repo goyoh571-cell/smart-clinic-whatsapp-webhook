@@ -2753,28 +2753,44 @@
         const raw = localStorage.getItem(CLINIC_DASHBOARD_SESSION_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.slug && !LEGACY_MOCK_SLUGS.includes(parsed.slug)) {
-          return parsed;
+        const sessSlug = parsed && (parsed.clinicSlug || parsed.slug);
+        if (sessSlug && !LEGACY_MOCK_SLUGS.includes(sessSlug)) {
+          return {
+            ...parsed,
+            slug: sessSlug,
+            clinicSlug: sessSlug,
+            doctorId: parsed.doctorId || parsed.activeDoctorId || null,
+            role: parsed.role || 'clinic'
+          };
         }
       } catch (e) {}
       return null;
     }
 
-    function saveClinicDashboardSession(slug, doctor = null) {
+    function saveClinicDashboardSession(slug, doctor = null, role = 'clinic') {
       if (!slug || LEGACY_MOCK_SLUGS.includes(slug)) return;
       try {
+        const canonSlug = canonicalSlug(slug) || slug;
+        const resolvedDoctorId = doctor?.id ? String(doctor.id) : (doctor?.doctorId ? String(doctor.doctorId) : (localStorage.getItem('smart_clinic_active_doc_id') || null));
         const sessionObj = {
-          slug,
+          slug: canonSlug,
+          clinicSlug: canonSlug,
           clinicId: doctor?.clinicId || null,
+          doctorId: resolvedDoctorId,
+          role: role || 'clinic',
+          email: doctor?.email || null,
           clinicName: doctor?.clinicName || null,
           doctorName: doctor?.doctorName || null,
           updatedAt: Date.now()
         };
         localStorage.setItem(CLINIC_DASHBOARD_SESSION_KEY, JSON.stringify(sessionObj));
         localStorage.setItem('smart_clinic_authed', 'true');
-        localStorage.setItem('smart_clinic_active_clinic_slug', slug);
+        localStorage.setItem('smart_clinic_active_clinic_slug', canonSlug);
+        if (resolvedDoctorId) {
+          localStorage.setItem('smart_clinic_active_doc_id', resolvedDoctorId);
+        }
         if (doctor) {
-          localStorage.setItem(`smart_clinic_doctor_${slug}`, JSON.stringify(doctor));
+          localStorage.setItem(`smart_clinic_doctor_${canonSlug}`, JSON.stringify(doctor));
           localStorage.setItem('smart_clinic_current_doctor', JSON.stringify(doctor));
         }
       } catch (e) {}
@@ -2786,6 +2802,35 @@
         localStorage.removeItem('smart_clinic_authed');
         localStorage.removeItem('smart_clinic_current_doctor');
         localStorage.removeItem('smart_clinic_active_clinic_slug');
+        localStorage.removeItem('smart_clinic_active_doc_id');
+      } catch (e) {}
+    }
+
+    async function ensureFirebaseLocalPersistence(authInstance) {
+      try {
+        const auth = authInstance || (typeof window !== 'undefined' && window.SmartClinicFirebase?.auth);
+        if (auth && typeof auth.setPersistence === 'function') {
+          const localPersist =
+            (typeof window !== 'undefined' && window.firebase?.auth?.Auth?.Persistence?.LOCAL) ||
+            'local';
+          await auth.setPersistence(localPersist);
+        }
+      } catch (e) {
+        console.warn('[Firebase Auth Persistence Notice]:', e);
+      }
+    }
+
+    function syncFirebaseClinicEmailSession(doctor, clinic, loginInput, password) {
+      try {
+        const cleanInput = String(loginInput || '').trim();
+        const authEmail = (doctor?.email || clinic?.email || (cleanInput.includes('@') ? cleanInput : '')).trim();
+        const auth = typeof window !== 'undefined' && window.SmartClinicFirebase?.auth;
+        if (!authEmail || !password || !auth) return;
+        ensureFirebaseLocalPersistence(auth).then(() => {
+          if (typeof auth.signInWithEmailAndPassword === 'function') {
+            return auth.signInWithEmailAndPassword(authEmail, password);
+          }
+        }).catch(() => {});
       } catch (e) {}
     }
 
@@ -3368,19 +3413,39 @@
         return resolveClinicAndDoctor(currentRoute.slug, clinicsList, doctorsList).clinic;
       }, [currentRoute.slug, clinicsList, doctorsList]);
 
-      // Active Logged-in Doctor initialized SYNCHRONOUSLY to matching clinic doctor from stored DB list
+      // Active Logged-in Doctor initialized SYNCHRONOUSLY to matching clinic doctor from stored DB list & saved doctorId
       const [activeDoctor, setActiveDoctor] = useState(() => {
         const initialSlug = parseLocationRoute().slug;
-        return resolveClinicAndDoctor(initialSlug, clinicsList, doctorsList).doctor;
+        const resolved = resolveClinicAndDoctor(initialSlug, clinicsList, doctorsList);
+        try {
+          const savedSession = getActiveClinicDashboardSession();
+          const savedDocId = savedSession?.doctorId || localStorage.getItem('smart_clinic_active_doc_id');
+          if (savedDocId) {
+            const activeClinicDocs = getActiveClinicDoctors(doctorsList, resolved.clinic, resolved.doctor);
+            const matchedDoc = activeClinicDocs.find(d => String(d.id) === String(savedDocId) || String(d.doctorId) === String(savedDocId));
+            if (matchedDoc) return matchedDoc;
+          }
+          const slugKey = canonicalSlug(resolved.clinic?.slug || initialSlug) || initialSlug;
+          const storedDocRaw = slugKey ? localStorage.getItem(`smart_clinic_doctor_${slugKey}`) : null;
+          if (storedDocRaw) {
+            const storedDoc = JSON.parse(storedDocRaw);
+            if (storedDoc && storedDoc.doctorName && (!resolved.clinic?.clinicId || !storedDoc.clinicId || storedDoc.clinicId === resolved.clinic.clinicId)) {
+              return storedDoc;
+            }
+          }
+        } catch (e) {}
+        return resolved.doctor;
       });
 
       // Synchronize activeDoctor ONLY when authenticated on a clinic dashboard route
       useEffect(() => {
         if (currentRoute.mode !== 'doctor') return;
+        let savedSession = null;
         let isStoredAuthed = false;
         try {
+          savedSession = getActiveClinicDashboardSession();
           isStoredAuthed = Boolean(
-            getActiveClinicDashboardSession() ||
+            savedSession ||
             localStorage.getItem('smart_clinic_authed') === 'true' ||
             localStorage.getItem('goyoh_super_admin_authed') === 'true'
           );
@@ -3389,24 +3454,42 @@
 
         if (activeDoctorClinic) {
           const { doctor } = resolveClinicAndDoctor(activeDoctorClinic.slug, clinicsList, doctorsList);
+          const clinicDocs = getActiveClinicDoctors(doctorsList, activeDoctorClinic, doctor);
+          const savedDocId = savedSession?.doctorId || (() => {
+            try { return localStorage.getItem('smart_clinic_active_doc_id'); } catch (e) { return null; }
+          })();
+          const preferredSavedDoc = savedDocId
+            ? clinicDocs.find(d => String(d.id) === String(savedDocId) || String(d.doctorId) === String(savedDocId))
+            : null;
+          const activeExistsInClinic = activeDoctor && activeDoctor.id && clinicDocs.some(d => String(d.id) === String(activeDoctor.id));
+
           const slugMismatch = activeDoctor && canonicalSlug(activeDoctor.clinicSlug) !== canonicalSlug(activeDoctorClinic.slug);
           const sameClinic = activeDoctor && (
             activeDoctor.clinicId === activeDoctorClinic.clinicId ||
             canonicalSlug(activeDoctor.clinicSlug) === canonicalSlug(activeDoctorClinic.slug)
           );
           const upgradeDynamic = Boolean(activeDoctor?.isDynamic && doctor && !doctor.isDynamic);
-          const targetDoctor = (!activeDoctor || !sameClinic || upgradeDynamic)
-            ? doctor
-            : (slugMismatch ? { ...activeDoctor, clinicSlug: activeDoctorClinic.slug } : activeDoctor);
+          let targetDoctor = activeDoctor;
+          if (!activeDoctor || !sameClinic || upgradeDynamic) {
+            targetDoctor = preferredSavedDoc || doctor;
+          } else if (preferredSavedDoc && !activeExistsInClinic) {
+            targetDoctor = preferredSavedDoc;
+          } else if (slugMismatch) {
+            targetDoctor = { ...activeDoctor, clinicSlug: activeDoctorClinic.slug };
+          }
 
           if (targetDoctor) {
             if (targetDoctor !== activeDoctor) {
               setActiveDoctor(targetDoctor);
             }
-            saveClinicDashboardSession(activeDoctorClinic.slug, targetDoctor);
+            const canonicalRoute = canonicalSlug(currentRoute.slug || activeDoctorClinic.slug) || activeDoctorClinic.slug;
+            const sessionSlug = savedSession?.clinicSlug || savedSession?.slug;
+            if (!targetDoctor.isDynamic && (!sessionSlug || canonicalSlug(sessionSlug) === canonicalSlug(activeDoctorClinic.slug))) {
+              saveClinicDashboardSession(canonicalSlug(sessionSlug || canonicalRoute) || canonicalRoute, targetDoctor, 'clinic');
+            }
           }
         }
-      }, [currentRoute.mode, activeDoctorClinic, clinicsList, doctorsList, activeDoctor]);
+      }, [currentRoute.mode, currentRoute.slug, activeDoctorClinic, clinicsList, doctorsList, activeDoctor]);
 
       // Strict Clinic Isolation: doctors belonging ONLY to activeDoctorClinic
       const clinicDoctors = useMemo(() => {
@@ -3453,7 +3536,19 @@
         } catch (e) {}
       }, [isSuperAdminAuthed]);
 
-      // Clinic Doctor Authentication State (Strict: never auto-auth simply from route URL)
+      // Auth Hydration & Persistent Clinic Doctor Authentication State
+      const [authLoading, setAuthLoading] = useState(() => {
+        try {
+          const hasStoredClinic = Boolean(getActiveClinicDashboardSession() || localStorage.getItem('smart_clinic_authed') === 'true');
+          const hasStoredSuper = localStorage.getItem('goyoh_super_admin_authed') === 'true';
+          if (hasStoredClinic || hasStoredSuper) return false;
+          if (typeof window !== 'undefined' && window.SmartClinicFirebase?.auth && typeof window.SmartClinicFirebase.auth.onAuthStateChanged === 'function') {
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      });
+
       const [isClinicAuthed, setIsClinicAuthed] = useState(() => {
         try {
           return Boolean(getActiveClinicDashboardSession() || localStorage.getItem('smart_clinic_authed') === 'true');
@@ -3469,10 +3564,67 @@
         } catch (e) {}
       }, [isClinicAuthed, currentRoute.mode]);
 
+      // Rehydrate Firebase Auth (browserLocalPersistence) without ever clearing valid local clinic session on null firebase user
+      useEffect(() => {
+        if (typeof window === 'undefined') {
+          setAuthLoading(false);
+          return;
+        }
+        const auth = window.SmartClinicFirebase?.auth;
+        if (!auth) {
+          setAuthLoading(false);
+          return;
+        }
+        ensureFirebaseLocalPersistence(auth);
+        let settled = false;
+        const finishLoading = () => {
+          if (!settled) {
+            settled = true;
+            setAuthLoading(false);
+          }
+        };
+        const safetyTimer = setTimeout(finishLoading, 1800);
+        let unsubscribe = null;
+        if (typeof auth.onAuthStateChanged === 'function') {
+          unsubscribe = auth.onAuthStateChanged((user) => {
+            if (user && user.email && localStorage.getItem('goyoh_super_admin_authed') !== 'true') {
+              const lowerEmail = String(user.email).trim().toLowerCase();
+              const matchedDoc = doctorsList.find(d => d.email && d.email.trim().toLowerCase() === lowerEmail);
+              const matchedClinic = matchedDoc
+                ? clinicsList.find(c => (matchedDoc.clinicId && c.clinicId === matchedDoc.clinicId) || canonicalSlug(c.slug) === canonicalSlug(matchedDoc.clinicSlug))
+                : clinicsList.find(c => c.email && c.email.trim().toLowerCase() === lowerEmail);
+              if (matchedClinic || matchedDoc) {
+                const targetSlug = canonicalSlug(matchedClinic?.slug || matchedDoc?.clinicSlug || currentRoute.slug) || matchedClinic?.slug || matchedDoc?.clinicSlug;
+                if (targetSlug) {
+                  setIsClinicAuthed(true);
+                  if (!getActiveClinicDashboardSession()) {
+                    saveClinicDashboardSession(targetSlug, matchedDoc || activeDoctor, 'clinic');
+                  }
+                }
+              }
+            }
+            finishLoading();
+          }, () => {
+            finishLoading();
+          });
+        } else {
+          finishLoading();
+        }
+        return () => {
+          clearTimeout(safetyTimer);
+          if (typeof unsubscribe === 'function') unsubscribe();
+        };
+      }, []);
+
       const handleClinicLogout = useCallback(() => {
         setIsClinicAuthed(false);
         setShowQRModal(false);
         clearClinicDashboardSession();
+        try {
+          if (typeof window !== 'undefined' && window.SmartClinicFirebase?.auth && typeof window.SmartClinicFirebase.auth.signOut === 'function') {
+            window.SmartClinicFirebase.auth.signOut().catch(() => {});
+          }
+        } catch (e) {}
         navigateTo('/login', { replace: true });
       }, [navigateTo]);
 
@@ -4669,21 +4821,27 @@
           });
         }
 
-        // 1. Generate digital prescription PDF via jsPDF
-        const pdfResult = generatePrescriptionPdf({
-          doctor: activeDoctor,
-          clinic: activeDoctorClinic,
-          patient: {
-            name: activeToken.patient?.name,
-            phone: activeToken.patient?.phone,
-            age: finalAge,
-            gender: finalGender,
-            complaint: activeToken.complaint || activeToken.patient?.complaint
-          },
-          tokenNumber: activeToken.tokenNumber,
-          rxNotes: rxNotes || 'Standard medical follow-up.',
-          templateName: templateName || 'Prescription'
-        });
+        // 1. Generate digital prescription PDF via jsPDF (guarded so edge-case PDF errors never trigger ErrorBoundary)
+        let pdfResult = null;
+        try {
+          pdfResult = generatePrescriptionPdf({
+            doctor: activeDoctor,
+            clinic: activeDoctorClinic,
+            patient: {
+              name: activeToken.patient?.name,
+              phone: activeToken.patient?.phone,
+              age: finalAge,
+              gender: finalGender,
+              complaint: activeToken.complaint || activeToken.patient?.complaint
+            },
+            tokenNumber: activeToken.tokenNumber,
+            rxNotes: rxNotes || 'Standard medical follow-up.',
+            templateName: templateName || 'Prescription'
+          });
+        } catch (pdfErr) {
+          console.warn('[Prescription PDF Generation Warning]:', pdfErr);
+          pdfResult = null;
+        }
 
         let pdfUrl = pdfResult ? pdfResult.blobUrl : null;
         let filename = pdfResult ? pdfResult.filename : `Rx_${activeToken.patient?.name?.replace(/\s+/g, '')}_${activeToken.tokenNumber}.pdf`;
@@ -4881,6 +5039,10 @@
 
       const handleSwitchDoctor = (doctor) => {
         setActiveDoctor(doctor);
+        const switchSlug = canonicalSlug(activeDoctorClinic?.slug || doctor?.clinicSlug || currentRoute.slug) || doctor?.clinicSlug || currentRoute.slug;
+        if (switchSlug && doctor) {
+          saveClinicDashboardSession(switchSlug, doctor, 'clinic');
+        }
         setShowAuthModal(false);
       };
 
@@ -5417,14 +5579,36 @@
 
       // ======================================================================
       // DOCTOR DASHBOARD & CONSOLE MODE (/clinic/:slug/dashboard, /dashboard)
-      // Strict Authentication Enforcement: Always redirect unauthenticated users to Login
+      // Strict Authentication Enforcement: Wait for authLoading before redirecting to Login
       // ======================================================================
       const currentClinicSession = getActiveClinicDashboardSession();
       const routeSlugCanon = canonicalSlug(currentRoute.slug);
-      const sessionSlugCanon = canonicalSlug(currentClinicSession?.slug);
+      const sessionSlugCanon = canonicalSlug(currentClinicSession?.clinicSlug || currentClinicSession?.slug);
+      const activeClinicCanon = canonicalSlug(activeDoctorClinic?.slug);
+      const activeAliasCanon = canonicalSlug(activeDoctorClinic?.alias);
+      const slugMatchesClinicSession =
+        !routeSlugCanon ||
+        !sessionSlugCanon ||
+        sessionSlugCanon === routeSlugCanon ||
+        (activeClinicCanon && sessionSlugCanon === activeClinicCanon) ||
+        (activeAliasCanon && sessionSlugCanon === activeAliasCanon) ||
+        (currentClinicSession?.clinicId && activeDoctorClinic?.clinicId && String(currentClinicSession.clinicId) === String(activeDoctorClinic.clinicId));
       const isAuthorizedClinicSession =
         isSuperAdminAuthed ||
-        (isClinicAuthed && (!routeSlugCanon || !sessionSlugCanon || sessionSlugCanon === routeSlugCanon));
+        (isClinicAuthed && slugMatchesClinicSession);
+
+      if (!isAuthorizedClinicSession && authLoading) {
+        return (
+          <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 font-sans">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-cyan-500 via-teal-400 to-emerald-400 flex items-center justify-center font-black text-slate-950 text-xl shadow-lg shadow-teal-500/25 mb-4">
+              G
+            </div>
+            <div className="w-8 h-8 border-2 border-slate-800 border-t-teal-400 rounded-full animate-spin mb-3"></div>
+            <p className="text-sm font-bold text-white">Restoring Clinic Session...</p>
+            <p className="text-xs text-slate-400 mt-1">Verifying authenticated doctor workspace</p>
+          </div>
+        );
+      }
 
       if (!isAuthorizedClinicSession) {
         const loginTarget = currentRoute.slug ? `/clinic/${currentRoute.slug}/login` : '/login';
@@ -5941,6 +6125,7 @@
                   {lastCompletedRx.pdfUrl && (
                     <div className="grid grid-cols-2 gap-2">
                       <button
+                        type="button"
                         onClick={() => window.open(lastCompletedRx.pdfUrl, '_blank')}
                         className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-teal-400 border border-slate-700 font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center space-x-1"
                       >
@@ -5948,6 +6133,7 @@
                         <span>Preview PDF</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           const a = document.createElement('a');
                           a.href = lastCompletedRx.pdfUrl;
@@ -5965,6 +6151,7 @@
                   )}
 
                   <button
+                    type="button"
                     onClick={() => setLastCompletedRx(null)}
                     className="text-xs text-slate-400 hover:text-white pt-1"
                   >
@@ -12938,16 +13125,19 @@
         );
 
         if (!matchedDoc && (cleanUser.includes(clinic.slug) || cleanUser === clinic.email?.toLowerCase() || cleanUser === clinic.clinicId?.toLowerCase())) {
+          const fallbackSlug = canonicalSlug(clinic.slug) || clinic.slug || 'clinic';
           matchedDoc = clinicDocList[0] || {
-            id: Date.now(),
+            id: `doc_${fallbackSlug}`,
             doctorName: clinic.ownerName || 'Doctor',
             clinicName: clinic.name,
-            clinicSlug: clinic.slug,
+            clinicSlug: fallbackSlug,
             clinicId: clinic.clinicId,
             email: clinic.email,
             specialization: 'Lead Physician & Clinic Admin',
             roomNumber: 'Consultation Room 1',
-            avgConsultationTime: 8.0
+            avgConsultationTime: 8.0,
+            isActive: true,
+            status: 'active'
           };
         }
 
@@ -12970,6 +13160,7 @@
           return;
         }
 
+        syncFirebaseClinicEmailSession(matchedDoc, clinic, cleanUser, cleanPass);
         setIsSubmitting(false);
         onLoginSuccess(matchedDoc, clinic);
       };
@@ -13139,6 +13330,7 @@
                   return;
                 }
               }
+              syncFirebaseClinicEmailSession(targetDoc, targetClinic, cleanUser, cleanPass);
               setIsSubmitting(false);
               onLoginSuccess(targetDoc, targetClinic, targetClinic.slug);
               return;
@@ -13163,8 +13355,8 @@
 
           // Clinic Tenant Role -> Route directly to dedicated dashboard
           if (data.role === 'clinic') {
-            setIsSuperAdminAuthed(false);
             try { localStorage.removeItem('goyoh_super_admin_authed'); } catch(e){}
+            syncFirebaseClinicEmailSession(data.doctor, data.clinic, cleanUser, cleanPass);
             onLoginSuccess(data.doctor, data.clinic, data.clinicSlug);
           }
         } catch (err) {
@@ -13189,6 +13381,7 @@
               return;
             }
             const targetDoc = doctors.find(d => d.clinicId === matchedClinic.clinicId || d.clinicSlug === matchedClinic.slug);
+            syncFirebaseClinicEmailSession(targetDoc, matchedClinic, cleanUser, cleanPass);
             onLoginSuccess(targetDoc, matchedClinic, matchedClinic.slug);
             return;
           }

@@ -67,7 +67,7 @@ except:
     pass
 
 print("3. Updating cache buster version in index.html...")
-VERSION = "20261205_multidoctor_persist_qr_v1"
+VERSION = "20261206_auth_persist_multidoctor_v2"
 with open(os.path.join(BASE_DIR, "index.html"), 'r', encoding='utf-8') as f:
     idx_content = f.read()
 

@@ -73,6 +73,12 @@
             firebase.initializeApp(firebaseConfig);
           }
           var firestoreDb = firebase.firestore();
+          var firebaseAuth = firebase.auth ? firebase.auth() : null;
+          if (firebaseAuth && firebase.auth.Auth && firebase.auth.Auth.Persistence && typeof firebaseAuth.setPersistence === 'function') {
+            firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function(persistErr) {
+              console.warn('[Firebase Auth Persistence Notice]:', persistErr);
+            });
+          }
           window.doc = function(db, col, id) {
             var targetDb = db || firestoreDb;
             return targetDb.collection(col).doc(String(id));
@@ -85,7 +91,7 @@
           };
           window.SmartClinicFirebase = {
             app: firebase.app(),
-            auth: (firebase.auth ? firebase.auth() : null),
+            auth: firebaseAuth,
             db: firestoreDb,
             storage: firebase.storage(),
             firebaseConfig: firebaseConfig,
@@ -162,6 +168,6 @@
   </script>
 
   <!-- Precompiled Fast Native Clinical Engine (Loads in <50ms, Zero Runtime Babel Transpilation) -->
-  <script src="/app.bundle.js?v=20261205_multidoctor_persist_qr_v1"></script>
+  <script src="/app.bundle.js?v=20261206_auth_persist_multidoctor_v2"></script>
 </body>
 </html>
