@@ -991,8 +991,26 @@ function buildPrescriptionPdfBuffer({ clinic, doctor, token, slug, tokenId }) {
   const lines = doc.splitTextToSize(String(rxNotes), 178);
   doc.text(lines, 18, 92);
 
-  // Signature + Seal
+  // Signature + Optional Clinic Seal (no empty placeholder circle)
   const sigBoxY = 240;
+  const sigDataUrl = String(doctor?.digitalSignature || '').trim();
+  if (sigDataUrl && sigDataUrl.startsWith('data:image/')) {
+    try {
+      const sigFmt = (sigDataUrl.startsWith('data:image/jpeg') || sigDataUrl.startsWith('data:image/jpg')) ? 'JPEG' : 'PNG';
+      let drawW = 50;
+      let drawH = 18;
+      if (typeof doc.getImageProperties === 'function') {
+        const props = doc.getImageProperties(sigDataUrl);
+        if (props && props.width && props.height) {
+          const ratio = props.width / props.height;
+          drawW = Math.min(54, 18 * ratio);
+          drawH = drawW / ratio;
+        }
+      }
+      doc.addImage(sigDataUrl, sigFmt, 160 - (drawW / 2), sigBoxY - drawH - 2, drawW, drawH);
+    } catch (e) {}
+  }
+
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.4);
   doc.line(130, sigBoxY, 190, sigBoxY);
@@ -1009,13 +1027,23 @@ function buildPrescriptionPdfBuffer({ clinic, doctor, token, slug, tokenId }) {
   doc.text(specialization, 160, sigBoxY + 13, { align: 'center' });
   doc.text(`Reg. No: ${regNo}`, 160, sigBoxY + 17, { align: 'center' });
 
-  doc.setDrawColor(13, 148, 136);
-  doc.setLineWidth(0.4);
-  doc.circle(25, sigBoxY, 14, 'S');
-  doc.setFontSize(6);
-  doc.setTextColor(13, 148, 136);
-  doc.text('CLINIC', 25, sigBoxY - 2, { align: 'center' });
-  doc.text('SEAL', 25, sigBoxY + 2, { align: 'center' });
+  const sealDataUrl = String(clinic?.sealUrl || doctor?.sealUrl || '').trim();
+  if (sealDataUrl && sealDataUrl.startsWith('data:image/')) {
+    try {
+      const sealFmt = (sealDataUrl.startsWith('data:image/jpeg') || sealDataUrl.startsWith('data:image/jpg')) ? 'JPEG' : 'PNG';
+      let sW = 30;
+      let sH = 20;
+      if (typeof doc.getImageProperties === 'function') {
+        const sProps = doc.getImageProperties(sealDataUrl);
+        if (sProps && sProps.width && sProps.height) {
+          const sRatio = sProps.width / sProps.height;
+          sW = Math.min(36, 20 * sRatio);
+          sH = sW / sRatio;
+        }
+      }
+      doc.addImage(sealDataUrl, sealFmt, 16, sigBoxY - sH + 4, sW, sH);
+    } catch (e) {}
+  }
 
   // Footer
   doc.setFillColor(240, 253, 250);

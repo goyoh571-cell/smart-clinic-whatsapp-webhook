@@ -506,9 +506,235 @@
     }
 
     // ========================================================================
+    // 1C. CLIENT-SIDE SIGNATURE & SEAL BACKGROUND CLEANER (Ink Cutout Engine)
+    // ========================================================================
+    const CLEANED_RX_MEDIA_CACHE = new Map();
+
+    function processImageCanvasInkCutout(img) {
+      const origW = img.naturalWidth || img.width || 0;
+      const origH = img.naturalHeight || img.height || 0;
+      if (!origW || !origH) return null;
+
+      const maxDim = 640;
+      const scale = Math.min(1, maxDim / Math.max(origW, origH));
+      const w = Math.max(1, Math.round(origW * scale));
+      const h = Math.max(1, Math.round(origH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+
+      let imgData;
+      try {
+        imgData = ctx.getImageData(0, 0, w, h);
+      } catch (e) {
+        return null; // Tainted CORS canvas fallback
+      }
+      const data = imgData.data;
+
+      // Sample outer 3px paper border to adaptively detect grey/off-white background brightness
+      let borderLumSum = 0;
+      let borderOpaqueCount = 0;
+      let transparentBorderCount = 0;
+      const borderBand = Math.min(4, Math.floor(Math.min(w, h) / 4));
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (x >= borderBand && x < w - borderBand && y >= borderBand && y < h - borderBand) continue;
+          const idx = (y * w + x) * 4;
+          const a = data[idx + 3];
+          if (a < 20) {
+            transparentBorderCount++;
+            continue;
+          }
+          const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+          borderLumSum += lum;
+          borderOpaqueCount++;
+        }
+      }
+
+      const borderLum = borderOpaqueCount > 0 ? (borderLumSum / borderOpaqueCount) : 235;
+      // Paper cutoff catches both bright white (>195) and dim grey smartphone paper shadows (~150+)
+      const hardCutLum = Math.min(206, Math.max(138, borderLum - 22));
+      const featherLow = Math.max(85, hardCutLum - 32);
+
+      let minX = w;
+      let minY = h;
+      let maxX = -1;
+      let maxY = -1;
+
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const a = data[i + 3];
+          if (a < 10) {
+            data[i + 3] = 0;
+            continue;
+          }
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+
+          // Drop light neutral grey / off-white paper backgrounds cleanly to alpha 0
+          if (lum >= hardCutLum && (chroma < 42 || lum >= 224)) {
+            data[i + 3] = 0;
+            continue;
+          }
+
+          // Smooth anti-aliased transition near stroke edges + sharpen dark/blue ink
+          let newAlpha = a;
+          if (lum > featherLow && chroma < 42) {
+            const t = Math.max(0, Math.min(1, (hardCutLum - lum) / Math.max(1, hardCutLum - featherLow)));
+            newAlpha = Math.round(a * Math.pow(t, 0.85));
+          } else {
+            // Boost ink contrast cleanly without muddying colored blue/teal stamps
+            const darkFactor = chroma < 24 ? 0.68 : 0.82;
+            data[i] = Math.max(0, Math.round(r * darkFactor));
+            data[i + 1] = Math.max(0, Math.round(g * darkFactor));
+            data[i + 2] = Math.max(0, Math.round(b * (b > r + 15 ? 0.94 : darkFactor)));
+          }
+
+          data[i + 3] = newAlpha;
+          if (newAlpha > 14) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      ctx.putImageData(imgData, 0, 0);
+
+      // Trim excess blank transparent margin so signature/seal aligns & scales neatly
+      if (maxX >= minX && maxY >= minY) {
+        const pad = 4;
+        const cropX = Math.max(0, minX - pad);
+        const cropY = Math.max(0, minY - pad);
+        const cropW = Math.min(w - cropX, (maxX - minX + 1) + pad * 2);
+        const cropH = Math.min(h - cropY, (maxY - minY + 1) + pad * 2);
+        const trimCanvas = document.createElement('canvas');
+        trimCanvas.width = Math.max(1, cropW);
+        trimCanvas.height = Math.max(1, cropH);
+        const tCtx = trimCanvas.getContext('2d');
+        if (tCtx) {
+          tCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+          return {
+            dataUrl: trimCanvas.toDataURL('image/png'),
+            width: cropW,
+            height: cropH
+          };
+        }
+      }
+
+      return { dataUrl: canvas.toDataURL('image/png'), width: w, height: h };
+    }
+
+    function cleanSignatureOrSealImage(srcUrl) {
+      if (!srcUrl || typeof srcUrl !== 'string' || !srcUrl.trim()) {
+        return Promise.resolve(null);
+      }
+      const key = srcUrl.trim();
+      if (CLEANED_RX_MEDIA_CACHE.has(key)) {
+        return Promise.resolve(CLEANED_RX_MEDIA_CACHE.get(key));
+      }
+
+      return new Promise((resolve) => {
+        try {
+          const img = new Image();
+          if (!key.startsWith('data:')) {
+            img.crossOrigin = 'anonymous';
+          }
+          img.onload = () => {
+            try {
+              const cleaned = processImageCanvasInkCutout(img);
+              if (cleaned && cleaned.dataUrl) {
+                CLEANED_RX_MEDIA_CACHE.set(key, cleaned);
+                CLEANED_RX_MEDIA_CACHE.set(cleaned.dataUrl, cleaned);
+                resolve(cleaned);
+                return;
+              }
+            } catch (e) {}
+            const fallback = {
+              dataUrl: key,
+              width: img.naturalWidth || img.width || 220,
+              height: img.naturalHeight || img.height || 75
+            };
+            CLEANED_RX_MEDIA_CACHE.set(key, fallback);
+            resolve(fallback);
+          };
+          img.onerror = () => {
+            resolve({ dataUrl: key, width: 220, height: 75 });
+          };
+          img.src = key;
+        } catch (e) {
+          resolve({ dataUrl: key, width: 220, height: 75 });
+        }
+      });
+    }
+
+    function getCleanedRxMediaSync(srcUrl) {
+      if (!srcUrl || typeof srcUrl !== 'string' || !srcUrl.trim()) return null;
+      const key = srcUrl.trim();
+      if (CLEANED_RX_MEDIA_CACHE.has(key)) return CLEANED_RX_MEDIA_CACHE.get(key);
+      return { dataUrl: key, width: 220, height: 75 };
+    }
+
+    async function warmCleanRxMedia(doctor, clinic) {
+      const tasks = [];
+      if (doctor?.digitalSignature) tasks.push(cleanSignatureOrSealImage(doctor.digitalSignature));
+      const seal = clinic?.sealUrl || doctor?.sealUrl;
+      if (seal) tasks.push(cleanSignatureOrSealImage(seal));
+      if (tasks.length > 0) await Promise.all(tasks);
+    }
+
+    function CleanedRxImage({ src, alt, className = '', style = {}, ...rest }) {
+      const [resolved, setResolved] = React.useState(() => {
+        if (!src) return '';
+        const cached = CLEANED_RX_MEDIA_CACHE.get(String(src).trim());
+        return cached ? cached.dataUrl : src;
+      });
+
+      React.useEffect(() => {
+        if (!src) {
+          setResolved('');
+          return;
+        }
+        let cancelled = false;
+        cleanSignatureOrSealImage(src).then((res) => {
+          if (!cancelled && res && res.dataUrl) {
+            setResolved(res.dataUrl);
+          }
+        });
+        return () => { cancelled = true; };
+      }, [src]);
+
+      if (!resolved) return null;
+      return (
+        <img
+          src={resolved}
+          alt={alt}
+          {...rest}
+          className={`block border-0 outline-none shadow-none bg-transparent ${className}`}
+          style={{
+            mixBlendMode: 'multiply',
+            objectFit: 'contain',
+            maxHeight: '75px',
+            maxWidth: '100%',
+            ...style
+          }}
+        />
+      );
+    }
+
+    // ========================================================================
     // 2. CLINICAL PRESCRIPTION PDF GENERATOR (High-Resolution Professional Rx)
     // ========================================================================
-    function generatePrescriptionPdf({ doctor, patient, tokenNumber, rxNotes, templateName }) {
+    function generatePrescriptionPdf({ doctor, clinic = null, patient, tokenNumber, rxNotes, templateName }) {
       try {
         const { jsPDF } = window.jspdf || {};
         if (!jsPDF) {
@@ -647,11 +873,25 @@
         doc.text(lines, 18, 92);
 
         // ── 5. DIGITAL SIGNATURE AREA ─────────────────────────────────────────
-        // Signature image (if uploaded as base64)
+        // Cleaned transparent signature image (centered cleanly above horizontal signature line)
         const sigBoxY = 240;
-        if (doctor.digitalSignature) {
+        const rawSig = doctor?.digitalSignature || '';
+        const sigMedia = getCleanedRxMediaSync(rawSig);
+        if (sigMedia && sigMedia.dataUrl) {
           try {
-            doc.addImage(doctor.digitalSignature, 'PNG', 130, sigBoxY - 18, 55, 18);
+            const ratio = (sigMedia.width || 220) / Math.max(1, sigMedia.height || 75);
+            const maxW = 54;
+            const maxH = 19;
+            let drawW = maxW;
+            let drawH = drawW / ratio;
+            if (drawH > maxH) {
+              drawH = maxH;
+              drawW = drawH * ratio;
+            }
+            const drawX = 160 - (drawW / 2);
+            const drawY = sigBoxY - drawH - 2;
+            const imgFmt = (sigMedia.dataUrl.startsWith('data:image/jpeg') || sigMedia.dataUrl.startsWith('data:image/jpg')) ? 'JPEG' : 'PNG';
+            doc.addImage(sigMedia.dataUrl, imgFmt, drawX, drawY, drawW, drawH);
           } catch (e) {
             // ignore image errors
           }
@@ -675,14 +915,28 @@
         doc.text(doctor.specialization || '', 160, sigBoxY + 13, { align: 'center' });
         doc.text(`Reg. No: ${doctor.regNo || 'N/A'}`, 160, sigBoxY + 17, { align: 'center' });
 
-        // Stamp circle outline
-        doc.setDrawColor(13, 148, 136);
-        doc.setLineWidth(0.4);
-        doc.circle(25, sigBoxY, 14, 'S');
-        doc.setFontSize(6);
-        doc.setTextColor(13, 148, 136);
-        doc.text('CLINIC', 25, sigBoxY - 2, { align: 'center' });
-        doc.text('SEAL', 25, sigBoxY + 2, { align: 'center' });
+        // Clinic Seal bottom-left: ONLY render if clinic.sealUrl (or doctor.sealUrl) is uploaded and non-empty
+        const rawSeal = String((clinic && clinic.sealUrl) || (doctor && doctor.sealUrl) || '').trim();
+        const sealMedia = rawSeal ? getCleanedRxMediaSync(rawSeal) : null;
+        if (sealMedia && sealMedia.dataUrl) {
+          try {
+            const sRatio = (sealMedia.width || 120) / Math.max(1, sealMedia.height || 120);
+            const sMaxW = 36;
+            const sMaxH = 22;
+            let sW = sMaxW;
+            let sH = sW / sRatio;
+            if (sH > sMaxH) {
+              sH = sMaxH;
+              sW = sH * sRatio;
+            }
+            const sX = 16;
+            const sY = sigBoxY - sH + 4;
+            const sFmt = (sealMedia.dataUrl.startsWith('data:image/jpeg') || sealMedia.dataUrl.startsWith('data:image/jpg')) ? 'JPEG' : 'PNG';
+            doc.addImage(sealMedia.dataUrl, sFmt, sX, sY, sW, sH);
+          } catch (e) {
+            // ignore seal image errors
+          }
+        }
 
         // ── 6. FOOTER ─────────────────────────────────────────────────────────
         doc.setFillColor(240, 253, 250);
@@ -1259,7 +1513,7 @@
       }
     }
 
-    function downloadPrescriptionFile(token, doctorInfo) {
+    async function downloadPrescriptionFile(token, doctorInfo, clinicInfo = null) {
       try {
         if (!token) return false;
         const docMeta = doctorInfo || {
@@ -1267,6 +1521,7 @@
           doctorName: 'Attending Physician',
           clinicSlug: 'clinic'
         };
+        await warmCleanRxMedia(docMeta, clinicInfo).catch(() => {});
         const patientMeta = {
           name: token.patient?.name || token.name || 'Patient',
           phone: token.patient?.phone || token.phone || '',
@@ -1276,6 +1531,7 @@
         };
         const result = generatePrescriptionPdf({
           doctor: docMeta,
+          clinic: clinicInfo,
           patient: patientMeta,
           tokenNumber: token.tokenNumber || '—',
           rxNotes: token.rxNotes || token.rxText || 'Prescription notes and clinical advice.',
@@ -4236,6 +4492,7 @@
         // 1. Generate digital prescription PDF via jsPDF
         const pdfResult = generatePrescriptionPdf({
           doctor: activeDoctor,
+          clinic: activeDoctorClinic,
           patient: {
             name: activeToken.patient?.name,
             phone: activeToken.patient?.phone,
@@ -4438,13 +4695,51 @@
         setShowAuthModal(false);
       };
 
+      // Pre-warm cleaned transparent ink PNGs whenever doctor signature or clinic seal changes
+      useEffect(() => {
+        warmCleanRxMedia(activeDoctor, activeDoctorClinic);
+      }, [activeDoctor?.digitalSignature, activeDoctor?.sealUrl, activeDoctorClinic?.sealUrl]);
+
       const handleUpdateProfile = (updatedData) => {
         // Always preserve canonical clinic.slug from the database — never regenerate from doctorName + clinicName
         const preservedSlug = canonicalSlug(activeDoctorClinic?.slug || activeDoctor?.clinicSlug || updatedData?.clinicSlug) || activeDoctor?.clinicSlug || '';
         const merged = { ...activeDoctor, ...updatedData, clinicSlug: preservedSlug };
-        // Update in doctorsList too
-        setDoctorsList(prev => prev.map(d => d.id === merged.id ? merged : d));
+        // Update in doctorsList & clinicsList (including optional sealUrl on clinic record)
+        setDoctorsList(prev => prev.map(d => (d.id === merged.id || canonicalSlug(d.clinicSlug) === preservedSlug) ? merged : d));
+        if (updatedData && Object.prototype.hasOwnProperty.call(updatedData, 'sealUrl')) {
+          setClinicsList(prev => prev.map(c => (
+            canonicalSlug(c.slug) === preservedSlug || (activeDoctorClinic?.clinicId && c.clinicId === activeDoctorClinic.clinicId)
+          ) ? { ...c, sealUrl: updatedData.sealUrl || null } : c));
+        }
         setActiveDoctor(merged);
+        saveClinicDashboardSession(preservedSlug, merged);
+        try {
+          const db = getFirebaseDb();
+          if (db && typeof db.collection === 'function' && preservedSlug) {
+            if (merged.id) {
+              db.collection('doctors').doc(String(merged.id)).set({
+                doctorName: merged.doctorName,
+                qualifications: merged.qualifications,
+                regNo: merged.regNo,
+                specialization: merged.specialization,
+                roomNumber: merged.roomNumber,
+                clinicName: merged.clinicName,
+                clinicAddress: merged.clinicAddress,
+                phone: merged.phone,
+                email: merged.email,
+                digitalSignature: merged.digitalSignature || null,
+                sealUrl: merged.sealUrl || null,
+                updatedAt: new Date().toISOString()
+              }, { merge: true }).catch(() => {});
+            }
+            if (Object.prototype.hasOwnProperty.call(updatedData || {}, 'sealUrl')) {
+              db.collection('clinics').doc(preservedSlug).set({
+                sealUrl: updatedData.sealUrl || null,
+                updatedAt: new Date().toISOString()
+              }, { merge: true }).catch(() => {});
+            }
+          }
+        } catch (e) {}
         setShowProfileModal(false);
       };
 
@@ -4479,11 +4774,13 @@
       };
 
       // Open Prescription Preview Modal (No automatic download on view!)
-      const handleOpenRxPreview = (token) => {
+      const handleOpenRxPreview = async (token) => {
+        await warmCleanRxMedia(activeDoctor, activeDoctorClinic).catch(() => {});
         const resolvedAge = token.patient?.age || token.patientAge || token.age || '';
         const resolvedGender = token.patient?.gender || token.patientGender || token.gender || '';
         const res = generatePrescriptionPdf({
           doctor: activeDoctor,
+          clinic: activeDoctorClinic,
           patient: {
             ...(token.patient || {}),
             age: resolvedAge,
@@ -5314,6 +5611,7 @@
           {showProfileModal && (
             <DoctorProfileSettingsModal
               doctor={activeDoctor}
+              clinic={activeDoctorClinic}
               qrBaseUrl={qrBaseUrl}
               onSave={handleUpdateProfile}
               onClose={() => setShowProfileModal(false)}
@@ -8574,29 +8872,45 @@
                     {rxNotes || '1. Tab Paracetamol 650mg TDS x 3 days\n2. Rest and hydration'}
                   </div>
 
-                  {/* Seal + Signature Row */}
-                  <div className="pt-8 flex items-end justify-between gap-4 border-t border-slate-100">
-                    <div className="w-16 h-16 rounded-full border border-teal-600 flex flex-col items-center justify-center text-[8px] font-black text-teal-700 tracking-wider shrink-0">
-                      <span>CLINIC</span>
-                      <span>SEAL</span>
-                    </div>
+                  {/* Signature & Optional Clinic Seal Row (No empty placeholder circle; clean ink cutout) */}
+                  {(() => {
+                    const sealSrc = String(clinic?.sealUrl || doctor?.sealUrl || '').trim();
+                    return (
+                      <div className={`pt-8 flex flex-wrap items-end ${sealSrc ? 'justify-between' : 'justify-end'} gap-4 border-t border-slate-100 max-w-full overflow-hidden`}>
+                        {sealSrc ? (
+                          <div className="shrink-0 flex items-center justify-center max-w-[140px]">
+                            <CleanedRxImage
+                              src={sealSrc}
+                              alt="Clinic Seal"
+                              data-testid="rx-clinic-seal-img"
+                              className="max-w-[130px]"
+                              style={{ maxHeight: '75px', mixBlendMode: 'multiply', objectFit: 'contain' }}
+                            />
+                          </div>
+                        ) : null}
 
-                    <div className="text-center space-y-0.5 min-w-[160px]">
-                      {doctor?.digitalSignature && (
-                        <img
-                          src={doctor.digitalSignature}
-                          alt="Doctor Digital Signature"
-                          className="h-12 mx-auto object-contain mb-1"
-                        />
-                      )}
-                      <div className="border-t border-slate-300 pt-1.5">
-                        <p className="text-xs font-extrabold text-slate-900">{formattedDoctor}</p>
-                        {doctor?.qualifications && <p className="text-[10px] text-slate-500">{doctor.qualifications}</p>}
-                        {doctor?.specialization && <p className="text-[10px] text-slate-500">{doctor.specialization}</p>}
-                        <p className="text-[10px] text-slate-500">Reg. No: {doctor?.regNo || 'N/A'}</p>
+                        <div className="text-center space-y-0.5 min-w-[170px] max-w-full ml-auto">
+                          {doctor?.digitalSignature && (
+                            <div className="flex items-center justify-center mb-1.5">
+                              <CleanedRxImage
+                                src={doctor.digitalSignature}
+                                alt="Doctor Digital Signature"
+                                data-testid="rx-doctor-signature-img"
+                                className="mx-auto max-w-[180px]"
+                                style={{ maxHeight: '75px', mixBlendMode: 'multiply', objectFit: 'contain' }}
+                              />
+                            </div>
+                          )}
+                          <div className="border-t border-slate-300 pt-1.5">
+                            <p className="text-xs font-extrabold text-slate-900">{formattedDoctor}</p>
+                            {doctor?.qualifications && <p className="text-[10px] text-slate-500">{doctor.qualifications}</p>}
+                            {doctor?.specialization && <p className="text-[10px] text-slate-500">{doctor.specialization}</p>}
+                            <p className="text-[10px] text-slate-500">Reg. No: {doctor?.regNo || 'N/A'}</p>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Compliance Footer */}
@@ -9088,7 +9402,7 @@
     // ========================================================================
     // 9a. MODAL: DOCTOR PROFILE SETTINGS (Full Rx Letterhead Fields)
     // ========================================================================
-    function DoctorProfileSettingsModal({ doctor, qrBaseUrl, initialTab = 'profile', onSave, onClose }) {
+    function DoctorProfileSettingsModal({ doctor, clinic = null, qrBaseUrl, initialTab = 'profile', onSave, onClose }) {
       const [activeTab, setActiveTab] = React.useState(initialTab); // 'profile' | 'packs'
       const doctorScopeKey = React.useMemo(() => getDoctorScopeKey(doctor), [doctor]);
 
@@ -9110,8 +9424,10 @@
         phone:            doctor?.phone             || '',
         email:            doctor?.email             || '',
         digitalSignature: doctor?.digitalSignature  || null,
+        sealUrl:          clinic?.sealUrl || doctor?.sealUrl || null,
       });
       const [sigPreview, setSigPreview] = React.useState(doctor?.digitalSignature || null);
+      const [sealPreview, setSealPreview] = React.useState(clinic?.sealUrl || doctor?.sealUrl || null);
       const lockedSlug = canonicalSlug(doctor?.clinicSlug || doctor?.clinicId) || doctor?.clinicSlug || '';
       const [profileSavedFeedback, setProfileSavedFeedback] = React.useState(false);
 
@@ -9121,10 +9437,26 @@
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = (ev) => {
-          const b64 = ev.target.result;
-          setForm(prev => ({ ...prev, digitalSignature: b64 }));
-          setSigPreview(b64);
+        reader.onload = async (ev) => {
+          const rawB64 = ev.target.result;
+          const cleaned = await cleanSignatureOrSealImage(rawB64);
+          const finalUrl = cleaned?.dataUrl || rawB64;
+          setForm(prev => ({ ...prev, digitalSignature: finalUrl }));
+          setSigPreview(finalUrl);
+        };
+        reader.readAsDataURL(file);
+      };
+
+      const handleSealUpload = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async (ev) => {
+          const rawB64 = ev.target.result;
+          const cleaned = await cleanSignatureOrSealImage(rawB64);
+          const finalUrl = cleaned?.dataUrl || rawB64;
+          setForm(prev => ({ ...prev, sealUrl: finalUrl }));
+          setSealPreview(finalUrl);
         };
         reader.readAsDataURL(file);
       };
@@ -9406,35 +9738,68 @@
                     </div>
                   </div>
 
-                  {/* Row 6: Digital Signature Upload */}
-                  <div className="p-4 bg-slate-950/60 border border-slate-800 rounded-2xl space-y-3">
-                    <label className="font-bold text-slate-300 uppercase tracking-wider block text-xs">Digital Signature Image (for Rx PDF Letterhead)</label>
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                      <div className="flex-1">
-                        <p className="text-slate-400 text-[11px] mb-2">Upload a transparent-background PNG/JPG of your medical signature. It will be automatically embedded in generated prescription PDFs.</p>
-                        <div className="flex items-center gap-2">
-                          <label className="cursor-pointer inline-flex items-center space-x-2 px-3.5 py-2 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-300 rounded-xl font-bold transition text-xs">
-                            <span>📎 Upload Signature Image</span>
-                            <input type="file" accept="image/*" onChange={handleSignatureUpload} className="hidden" />
-                          </label>
-                          {sigPreview && (
-                            <button
-                              type="button"
-                              onClick={() => { setForm(p => ({ ...p, digitalSignature: null })); setSigPreview(null); }}
-                              className="px-3 py-2 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 border border-rose-500/30 rounded-xl text-xs font-bold transition cursor-pointer"
-                            >✕ Remove</button>
-                          )}
+                  {/* Row 6: Digital Signature & Optional Clinic Seal Upload */}
+                  <div className="p-4 bg-slate-950/60 border border-slate-800 rounded-2xl space-y-4">
+                    <div>
+                      <label className="font-bold text-slate-300 uppercase tracking-wider block text-xs">Digital Signature Image (Auto Background Cleanup)</label>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-4 mt-2">
+                        <div className="flex-1">
+                          <p className="text-slate-400 text-[11px] mb-2">Upload a photo or scan of your signature. Light grey/off-white paper backgrounds are automatically made transparent so ink sits cleanly on prescriptions.</p>
+                          <div className="flex items-center gap-2">
+                            <label className="cursor-pointer inline-flex items-center space-x-2 px-3.5 py-2 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-300 rounded-xl font-bold transition text-xs">
+                              <span>📎 Upload Signature Image</span>
+                              <input type="file" accept="image/*" onChange={handleSignatureUpload} className="hidden" />
+                            </label>
+                            {sigPreview && (
+                              <button
+                                type="button"
+                                onClick={() => { setForm(p => ({ ...p, digitalSignature: null })); setSigPreview(null); }}
+                                className="px-3 py-2 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 border border-rose-500/30 rounded-xl text-xs font-bold transition cursor-pointer"
+                              >✕ Remove</button>
+                            )}
+                          </div>
                         </div>
+                        {sigPreview ? (
+                          <div className="w-40 h-20 bg-white rounded-xl border border-slate-200 flex items-center justify-center overflow-hidden shadow p-1.5">
+                            <CleanedRxImage src={sigPreview} alt="Signature Preview" style={{ maxHeight: '70px', mixBlendMode: 'multiply', objectFit: 'contain' }} />
+                          </div>
+                        ) : (
+                          <div className="w-40 h-20 bg-slate-900 rounded-xl border-2 border-dashed border-slate-700 flex items-center justify-center">
+                            <span className="text-[10px] text-slate-500 text-center font-medium">No signature<br/>uploaded</span>
+                          </div>
+                        )}
                       </div>
-                      {sigPreview ? (
-                        <div className="w-36 h-16 bg-white rounded-xl border-2 border-violet-500/40 flex items-center justify-center overflow-hidden shadow p-1">
-                          <img src={sigPreview} alt="Signature Preview" className="max-w-full max-h-full object-contain" />
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-800/80">
+                      <label className="font-bold text-slate-300 uppercase tracking-wider block text-xs">Official Clinic Seal / Stamp Image (Optional)</label>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-4 mt-2">
+                        <div className="flex-1">
+                          <p className="text-slate-400 text-[11px] mb-2">Optional: Upload a clinic rubber stamp image. When blank, no placeholder circle appears on prescriptions.</p>
+                          <div className="flex items-center gap-2">
+                            <label className="cursor-pointer inline-flex items-center space-x-2 px-3.5 py-2 bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-300 rounded-xl font-bold transition text-xs">
+                              <span>🏵️ Upload Clinic Seal</span>
+                              <input type="file" accept="image/*" onChange={handleSealUpload} className="hidden" />
+                            </label>
+                            {sealPreview && (
+                              <button
+                                type="button"
+                                onClick={() => { setForm(p => ({ ...p, sealUrl: null })); setSealPreview(null); }}
+                                className="px-3 py-2 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 border border-rose-500/30 rounded-xl text-xs font-bold transition cursor-pointer"
+                              >✕ Remove</button>
+                            )}
+                          </div>
                         </div>
-                      ) : (
-                        <div className="w-36 h-16 bg-slate-900 rounded-xl border-2 border-dashed border-slate-700 flex items-center justify-center">
-                          <span className="text-[10px] text-slate-500 text-center font-medium">No signature<br/>uploaded</span>
-                        </div>
-                      )}
+                        {sealPreview ? (
+                          <div className="w-40 h-20 bg-white rounded-xl border border-slate-200 flex items-center justify-center overflow-hidden shadow p-1.5">
+                            <CleanedRxImage src={sealPreview} alt="Clinic Seal Preview" style={{ maxHeight: '70px', mixBlendMode: 'multiply', objectFit: 'contain' }} />
+                          </div>
+                        ) : (
+                          <div className="w-40 h-20 bg-slate-900 rounded-xl border-2 border-dashed border-slate-700 flex items-center justify-center">
+                            <span className="text-[10px] text-slate-500 text-center font-medium">No seal<br/>(clean footer)</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
